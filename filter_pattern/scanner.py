@@ -14,6 +14,7 @@ from .exness import filter_exness_supported
 from .models import Candle, ScanResult, SymbolSpec, VCPConfig, VCPEvidence
 from .providers import load_ccxt_ohlcv_many, load_vnstock_ohlcv_many, load_yahoo_ohlcv_many
 from .report import apply_watchlist_changes, refresh_trigger_warnings, result_payload, write_html_report
+from .stock_sectors import sector_return_totals
 from .techniques import MINERVINI_VCP_SCAN_SETUPS, NHATHOAI_SCAN_SETUPS, normalize_setup, normalize_technique
 from .universe import UniverseSymbol, expand_crypto_universe, get_universe
 
@@ -413,6 +414,8 @@ def scan_market(
         chart_workers=chart_workers,
     )
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe)
+    if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
+        payload["sector_returns"] = totals
     apply_watchlist_changes(payload, previous_results_path)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
@@ -580,6 +583,8 @@ def scan_all_market(
         chart_workers=chart_workers,
     )
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe)
+    if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
+        payload["sector_returns"] = totals
     apply_watchlist_changes(payload, previous_results_path)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))

@@ -30,6 +30,7 @@ from .models import Candle, ScanResult, SymbolSpec, VCPConfig
 from .providers import load_ccxt_ohlcv_many, load_yahoo_ohlcv_many
 from .providers import load_vnstock_ohlcv_many
 from .scanner import _apply_ema_side_guard, _apply_near_trigger_volume_signal, _setups_to_scan
+from .stock_sectors import BENCHMARKS, assign_stock_sectors
 from .universe import get_universe
 
 
@@ -222,6 +223,13 @@ def rrg_confidence(intent: dict) -> dict:
 
 
 def attach_rrg_references(payload: dict, output_dir: str | Path, timeframe: str = "D1") -> dict:
+    stock_symbols: dict[str, set[str]] = defaultdict(set)
+    for row in payload.get("candidates", []) + payload.get("rejected", []):
+        if row.get("market") in BENCHMARKS:
+            stock_symbols[row["market"]].add(row["symbol"].upper())
+    stock_sectors = stock_sector_memberships(stock_symbols)
+    assign_stock_sectors(payload, stock_sectors)
+
     rows = _rrg_reference_rows(payload)
     symbols_by_market: dict[str, set[str]] = defaultdict(set)
     for row in rows:
@@ -263,6 +271,14 @@ def attach_rrg_references(payload: dict, output_dir: str | Path, timeframe: str 
         "Commodity": lambda symbols: _commodity_rrg_references(symbols, "Commodity"),
         "Commodity ETF": lambda symbols: _commodity_rrg_references(symbols, "Commodity ETF"),
     }
+    if "US stock" in stock_sectors:
+        fetchers["US stock"] = representative_fetchers["US stock"] = (
+            lambda symbols: _usstock_rrg_references(symbols, stock_sectors["US stock"])
+        )
+    if "Vietnam stock" in stock_sectors:
+        fetchers["Vietnam stock"] = representative_fetchers["Vietnam stock"] = (
+            lambda symbols: _vnstock_rrg_references(symbols, stock_sectors["Vietnam stock"])
+        )
     for market, symbols in sorted(symbols_by_market.items()):
         if not symbols:
             continue
@@ -964,18 +980,33 @@ def _rrg_reference_rows(payload: dict) -> list[dict]:
     return rows
 
 
-def _usstock_rrg_references(symbols: list[str]) -> dict[str, RRGSelection]:
-    sp500 = _safe_load_sp500_constituents()
-    sector_by_symbol = {
-        _stockcharts_symbol(str(row.get("Symbol", ""))).upper(): str(row.get("GICS Sector") or "US stock")
-        for row in sp500
-        if row.get("Symbol")
-    }
+def stock_sector_memberships(symbols_by_market: dict[str, set[str]]) -> dict[str, dict[str, str]]:
+    memberships = {}
+    if symbols_by_market.get("US stock"):
+        memberships["US stock"] = {
+            str(row["Symbol"]).upper().replace("/", ".").replace("-", "."): str(row["GICS Sector"])
+            for row in _safe_load_sp500_constituents()
+            if row.get("Symbol") and row.get("GICS Sector")
+        }
+    if symbols_by_market.get("Vietnam stock"):
+        memberships["Vietnam stock"] = {
+            symbol: meta["sector"]
+            for symbol, meta in _safe_vn_sector_by_symbol(symbols_by_market["Vietnam stock"]).items()
+            if meta.get("sector")
+        }
+    return memberships
+
+
+def _usstock_rrg_references(
+    symbols: list[str], sector_by_symbol: dict[str, str] | None = None,
+) -> dict[str, RRGSelection]:
+    if sector_by_symbol is None:
+        sector_by_symbol = stock_sector_memberships({"US stock": set(symbols)}).get("US stock", {})
     groups: dict[tuple[str, str], list[str]] = defaultdict(list)
     display_by_stockcharts: dict[str, str] = {}
     for symbol in symbols:
         stockcharts_symbol = _stockcharts_symbol(symbol.upper())
-        sector = sector_by_symbol.get(stockcharts_symbol.upper(), "US stock")
+        sector = sector_by_symbol.get(stockcharts_symbol.replace("/", "."), "US stock")
         benchmark = SECTOR_ETFS.get(sector, "SPY")
         groups[(sector, benchmark)].append(stockcharts_symbol)
         display_by_stockcharts[stockcharts_symbol] = symbol
@@ -1013,10 +1044,13 @@ def _crypto_rrg_references(symbols: list[str], timeframe: str) -> dict[str, RRGS
     return selections
 
 
-def _vnstock_rrg_references(symbols: list[str]) -> dict[str, RRGSelection]:
+def _vnstock_rrg_references(
+    symbols: list[str], sector_by_symbol: dict[str, str] | None = None,
+) -> dict[str, RRGSelection]:
     normalized_symbols = [symbol.upper() for symbol in symbols]
     display_by_symbol = dict(zip(normalized_symbols, symbols, strict=False))
-    sector_by_symbol = _safe_vn_sector_by_symbol(set(normalized_symbols))
+    if sector_by_symbol is None:
+        sector_by_symbol = stock_sector_memberships({"Vietnam stock": set(normalized_symbols)}).get("Vietnam stock", {})
     combined: dict[str, list[dict]] = {}
     for index in range(0, len(normalized_symbols), FIALDA_SYMBOL_CHUNK_SIZE):
         chunk = normalized_symbols[index : index + FIALDA_SYMBOL_CHUNK_SIZE]
@@ -1026,8 +1060,8 @@ def _vnstock_rrg_references(symbols: list[str]) -> dict[str, RRGSelection]:
     selections: dict[str, RRGSelection] = {}
     for normalized_symbol, points in combined.items():
         symbol = display_by_symbol.get(normalized_symbol, normalized_symbol)
-        meta = sector_by_symbol.get(normalized_symbol, {})
-        selection = _selection_from_points(symbol, str(meta.get("sector") or "Vietnam stock"), "VNINDEX", points)
+        sector = sector_by_symbol.get(normalized_symbol, "Vietnam stock")
+        selection = _selection_from_points(symbol, sector, "VNINDEX", points)
         if selection is not None:
             selections[symbol] = selection
     return selections

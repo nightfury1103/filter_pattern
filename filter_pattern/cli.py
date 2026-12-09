@@ -293,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     combine_parser.add_argument("--out", required=True, help="combined HTML output path")
     combine_parser.add_argument("--results-out", help="optional combined results.json output path")
     combine_parser.add_argument("--copy-assets", action="store_true", help="copy referenced chart assets next to the combined report")
+    combine_parser.add_argument("--sector-benchmarks", help="Market Compass results.json for benchmark closes")
 
     state_parser = subparsers.add_parser(
         "watchlist-state",
@@ -488,7 +489,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {output_path}")
             return 0
         if args.command == "combine-report":
-            output_path, results_path = write_combined_outputs(args.inputs, args.out, args.results_out, args.copy_assets)
+            sector_options = {"sector_benchmarks_path": args.sector_benchmarks} if args.sector_benchmarks else {}
+            output_path, results_path = write_combined_outputs(
+                args.inputs, args.out, args.results_out, args.copy_assets, **sector_options,
+            )
             if results_path is not None:
                 print(f"Wrote {results_path}")
             print(f"Wrote {output_path}")

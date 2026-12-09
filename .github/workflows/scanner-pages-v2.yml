@@ -333,6 +333,7 @@ jobs:
             --inputs "${D1_INPUTS[@]}" \
             --out public/d1/index.html \
             --results-out public/d1/results.json \
+            --sector-benchmarks public/compass/results.json \
             --copy-assets
           rm -rf public/d1-shards
 

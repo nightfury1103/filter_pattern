@@ -335,11 +335,15 @@ def test_rrg_reference_adds_daily_market_representatives(tmp_path, monkeypatch) 
 
     calls: list[list[str]] = []
 
-    def fake_usstock_rrg_references(symbols: list[str]) -> dict[str, RRGSelection]:
+    def fake_usstock_rrg_references(symbols: list[str], sector_by_symbol: dict[str, str]) -> dict[str, RRGSelection]:
+        assert sector_by_symbol == {"AAPL": "Information Technology"}
         calls.append(symbols)
         return {selection.symbol: selection for selection in (symbol_selection, spy_selection) if selection.symbol in symbols}
 
     monkeypatch.setattr(rrg_dashboard, "_usstock_rrg_references", fake_usstock_rrg_references)
+    monkeypatch.setattr(rrg_dashboard, "_safe_load_sp500_constituents", lambda: [
+        {"Symbol": "AAPL", "GICS Sector": "Information Technology"},
+    ])
     monkeypatch.setattr(rrg_dashboard, "_render_stock_rrg_proof", lambda _selected, _selections, out_dir: out_dir / "aapl-rrg-proof.jpg")
 
     payload = rrg_dashboard.attach_rrg_references({"candidates": [candidate]}, tmp_path, "H4")
