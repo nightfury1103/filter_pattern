@@ -52,24 +52,52 @@ def sector_return_totals(universe, downloaded: dict, payload: dict) -> dict:
     return totals
 
 
+def _positive_close(value) -> float | None:
+    """Return finite positive float close, rejecting booleans and non-numeric values."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    numeric = float(value)
+    return numeric if isfinite(numeric) and numeric > 0 else None
+
+
 def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
     from .rrg_dashboard import rrg_quadrant
 
+    if not isinstance(compass, dict):
+        return {}
+    assets = compass.get("assets")
+    if not isinstance(assets, dict):
+        return {}
+
     charts = {}
     for market, (ticker, label) in BENCHMARKS.items():
-        batches = [batch[market] for batch in total_batches if market in batch]
+        batches = [
+            batch[market]
+            for batch in total_batches
+            if isinstance(batch, dict) and isinstance(batch.get(market), dict)
+        ]
         if not batches:
             continue
-        history = compass.get("assets", {}).get(ticker, {}).get("history", [])
-        closes = {
-            bar["date"]: bar["close"] for bar in history
-            if isfinite(bar["close"]) and bar["close"] > 0
-        }
+        asset = assets.get(ticker)
+        history = asset.get("history") if isinstance(asset, dict) else None
+        if not isinstance(history, list):
+            continue
+        closes = {}
+        for bar in history:
+            if not isinstance(bar, dict):
+                continue
+            date = bar.get("date")
+            close = _positive_close(bar.get("close"))
+            if isinstance(date, str) and date and close is not None:
+                closes[date] = close
         dates = sorted(closes)
+        if len(dates) < 2:
+            continue
         sectors = defaultdict(list)
         for batch in batches:
             for sector, sessions in batch.items():
-                sectors[sector].append(sessions)
+                if isinstance(sessions, dict):
+                    sectors[sector].append(sessions)
         rows = []
         for sector, sessions in sorted(sectors.items()):
             relative = [1.0]
@@ -77,14 +105,29 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
             points = []
             for previous, current in zip(dates, dates[1:]):
                 key = f"{previous}/{current}"
-                pairs = [shard[key] for shard in sessions if key in shard]
+                pairs = [
+                    shard[key]
+                    for shard in sessions
+                    if key in shard and isinstance(shard[key], (list, tuple)) and len(shard[key]) >= 2
+                ]
                 if not pairs:
                     # Restart at a gap, so rolling windows use consecutive benchmark sessions.
                     relative = [1.0]
                     ratios.clear()
                     continue
-                average_return = sum(pair[0] for pair in pairs) / sum(pair[1] for pair in pairs)
-                relative.append(relative[-1] * (1 + average_return) / (closes[current] / closes[previous]))
+                total_return = sum(pair[0] for pair in pairs)
+                total_count = sum(pair[1] for pair in pairs)
+                if not isfinite(total_return) or not isfinite(total_count) or total_count <= 0:
+                    relative = [1.0]
+                    ratios.clear()
+                    continue
+                average_return = total_return / total_count
+                next_relative = relative[-1] * (1 + average_return) / (closes[current] / closes[previous])
+                if not isfinite(next_relative) or next_relative <= 0:
+                    relative = [1.0]
+                    ratios.clear()
+                    continue
+                relative.append(next_relative)
                 if len(relative) >= 10:
                     ratio = 100 * relative[-1] / (sum(relative[-10:]) / 10)
                     ratios.append(ratio)
@@ -98,5 +141,6 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
                     "quadrant": rrg_quadrant(latest["x"], latest["y"]),
                     "series": points[-5:],
                 })
-        charts[market] = {"benchmark": label, "sectors": rows}
+        if rows:
+            charts[market] = {"benchmark": label, "sectors": rows}
     return charts

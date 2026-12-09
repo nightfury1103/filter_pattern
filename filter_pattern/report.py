@@ -332,10 +332,20 @@ def combined_result_payload(
         raise ValueError("at least one results.json input is required")
     payload = _combined_payload(payloads, results_paths)
     if sector_benchmarks_path is not None:
-        totals = [source.get("sector_returns", {}) for source in payloads]
+        totals = [
+            source.get("sector_returns", {})
+            for source in payloads
+            if isinstance(source.get("sector_returns"), dict)
+        ]
         benchmark_path = Path(sector_benchmarks_path)
         if any(totals) and benchmark_path.is_file():
-            payload["sector_rrg"] = sector_rrg(totals, json.loads(benchmark_path.read_text()))
+            try:
+                compass = json.loads(benchmark_path.read_text(encoding="utf-8"))
+                charts = sector_rrg(totals, compass)
+            except (OSError, UnicodeDecodeError, ValueError, TypeError):
+                charts = {}
+            if charts:
+                payload["sector_rrg"] = charts
     return payload
 
 
@@ -2655,9 +2665,9 @@ def _review_setup_filter_attributes(candidate: dict) -> str:
     )
     return (
         f'data-filterable="true" data-status="review" data-symbol="{escape(symbol)}" '
-        f'data-timeframe="{escape(timeframe)}" data-market="{escape(market)}"{_sector_attribute(candidate)} '
+        f'data-timeframe="{escape(timeframe)}" data-market="{escape(market)}" '
         f'data-technique="{escape(technique)}" data-setup="{escape(setup)}" '
-        f'data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" '
+        f'data-direction="{escape(direction)}"{_sector_attribute(candidate)} data-ema-side="{escape(ema_side)}" '
         f'data-change="{escape(change)}" data-score="{escape(str(evidence.get("score", 0)))}" '
         f'data-exness="{str(exness_supported).lower()}" data-symbols="{escape(search_terms)}"'
     )
@@ -3393,7 +3403,9 @@ def _rrg_overview_chart_svg(
     for value in _rrg_tick_values(y_min, y_max) if not sector_chart else (y_min, 100, y_max):
         y = sy(value)
         grid_lines.append(f'<line class="rrg-gridline" x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}"/>')
-        grid_lines.append(f'<text class="rrg-small-label" x="18" y="{y + 4:.1f}">{_fmt(value)}</text>')
+        grid_lines.append(
+            f'<text class="rrg-small-label" x="{left - 6}" y="{y + 4:.1f}" text-anchor="end">{_fmt(value)}</text>'
+        )
 
     latest_dates = sorted({str(item.get("latest_date")) for item in items if item.get("latest_date")})
     latest_text = f" · Latest RRG row: {latest_dates[-1]}" if latest_dates else ""

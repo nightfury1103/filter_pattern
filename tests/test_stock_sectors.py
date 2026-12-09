@@ -134,4 +134,62 @@ def test_combined_d1_renders_sector_filter_and_clickable_rrg(tmp_path):
     for quadrant in ("LEADING", "WEAKENING", "LAGGING", "IMPROVING"):
         assert f'data-sector-action="quadrant|US stock|{quadrant}"' in html
     assert 'data-sector=' not in re.search(r'<article [^>]*data-symbol="BTCUSDT"[^>]*>', html).group()
+    assert re.search(r'<text class="rrg-small-label" x="40" y="[0-9.]+" text-anchor="end">', html)
     assert json.loads(results_file.read_text())["sector_rrg"]["US stock"]["benchmark"] == "S&P 500"
+
+
+def test_sector_rrg_skips_non_numeric_and_nan_closes_without_raising():
+    dates = _sessions()
+    returns = {
+        "Information Technology": {
+            key: [0.002 + index * 0.001, 1] for index, key in enumerate(_return_keys(dates))
+        }
+    }
+    us_history = [{"date": when.date().isoformat(), "close": 100} for when in dates]
+    us_history[0]["close"] = "N/A"
+    us_history[1]["close"] = None
+    us_history[2]["close"] = float("nan")
+    vn_history = [
+        {"date": when.date().isoformat(), "close": bad}
+        for when, bad in zip(dates, (["bad", None, float("nan"), True] * 8))
+    ]
+    compass = {"assets": {"US500": {"history": us_history}, "E1VFVN30": {"history": vn_history}}}
+
+    charts = sector_rrg([{"US stock": returns, "Vietnam stock": returns}], compass)
+
+    assert "Vietnam stock" not in charts
+    assert len(charts["US stock"]["sectors"][0]["series"]) == 5
+    assert charts["US stock"]["sectors"][0]["series"][-1]["date"] == dates[-1].date().isoformat()
+    assert sector_rrg([{"US stock": returns}], []) == {}
+
+
+def test_combined_outputs_ignore_corrupt_or_missing_sector_benchmarks(tmp_path):
+    dates = _sessions()
+    source = tmp_path / "shard.json"
+    payload = result_payload(
+        [_row("AAPL", "US stock", "Information Technology")], [], {"timeframe": "D1"},
+    )
+    payload["sector_returns"] = {
+        "US stock": {
+            "Information Technology": {key: [0.002 + index * 0.001, 1] for index, key in enumerate(_return_keys(dates))}
+        }
+    }
+    source.write_text(json.dumps(payload))
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{corrupt")
+    bad_close = tmp_path / "bad_close.json"
+    bad_close.write_text(json.dumps({
+        "assets": {"US500": {"history": [{"date": when.date().isoformat(), "close": "bad"} for when in dates]}}
+    }))
+
+    for case, benchmark_path in (
+        ("corrupt", corrupt),
+        ("missing", tmp_path / "missing.json"),
+        ("bad_close", bad_close),
+    ):
+        html_file = tmp_path / case / "index.html"
+        results_file = html_file.with_name("results.json")
+        write_combined_outputs([source], html_file, results_file, sector_benchmarks_path=benchmark_path)
+        assert "sector_rrg" not in json.loads(results_file.read_text())
+        assert 'data-sector-market="US stock"' not in html_file.read_text()
