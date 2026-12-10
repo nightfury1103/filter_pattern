@@ -1495,6 +1495,64 @@ def test_compact_watchlist_state_preserves_change_tracking_fields(tmp_path: Path
     assert current_payload["candidates"][0]["watchlist_change"] == "UNCHANGED"
 
 
+def test_d1_report_renders_sector_status_card_table_and_two_way_sync(tmp_path: Path) -> None:
+    us_row = _candidate("AAPL", "bb", 90, "WAITING")
+    us_row["sector"] = "Information Technology"
+    vn_row = _candidate("FPT", "vcp", 85, "WAITING")
+    vn_row["market"] = "Vietnam stock"
+    vn_row["tradingview_symbol"] = "HOSE:FPT"
+    vn_row["sector"] = "Technology"
+    payload = result_payload([us_row, vn_row], [], {"timeframe": "D1"})
+    payload["sector_rrg"] = {
+        "US stock": {
+            "benchmark": "S&P 500",
+            "sectors": [
+                {
+                    "sector": "Information Technology",
+                    "quadrant": "IMPROVING",
+                    "stock_count": 3,
+                    "series": [
+                        {"date": "2026-06-01", "x": 98.4, "y": 100.2},
+                        {"date": "2026-06-02", "x": 99.1, "y": 100.8},
+                    ],
+                }
+            ],
+        },
+        "Vietnam stock": {
+            "benchmark": "E1VFVN30 (VN30 proxy)",
+            "sectors": [
+                {
+                    "sector": "Technology",
+                    "quadrant": "LEADING",
+                    "stock_count": 2,
+                    "series": [
+                        {"date": "2026-06-01", "x": 101.0, "y": 101.2},
+                        {"date": "2026-06-02", "x": 102.3, "y": 102.0},
+                    ],
+                }
+            ],
+        },
+    }
+    html_file = tmp_path / "d1" / "index.html"
+    report.write_html_payload(payload, html_file)
+    html = html_file.read_text()
+
+    assert 'id="sectorStatusCard"' in html
+    assert html.index('id="sectorStatusCard"') < html.index('data-symbol="AAPL"')
+    assert 'data-sector-market="US stock"' in html
+    assert 'data-sector-market="Vietnam stock"' in html
+    assert 'class="sector-table-row"' in html
+    assert 'data-sector-action="sector|US stock|Information Technology"' in html
+    assert 'data-quadrant="IMPROVING"' in html
+    assert 'data-rs-ratio="99.1"' in html
+    assert 'data-rs-momentum="100.8"' in html
+    assert 'data-stock-count="3"' in html
+    assert 'data-move="rotating toward Leading"' in html
+    assert "function syncSectorRrg" in html
+    assert "showSectorTooltip" in html
+    assert "is-chart-dimmed" in html
+
+
 def _candidate(symbol: str, setup: str, score: int, status: str) -> dict:
     return {
         "symbol": symbol,

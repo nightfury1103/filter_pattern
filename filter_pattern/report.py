@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -446,10 +447,11 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     data_errors_by_market = payload.get("data_errors_by_market") or _data_errors_by_market(payload.get("rejected", []))
     markets = sorted(scanned_by_market)
     market_options = "\n".join(f'<option value="{escape(market)}">{escape(market)}</option>' for market in markets)
-    sector_filter, sector_charts = _sector_report_controls(
+    sector_filter, sector_charts, sector_status_card = _sector_report_controls(
         payload.get("sector_rrg", {}),
         candidates + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
         markets,
+        all_rows=candidates + payload.get("rejected", []) + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
     )
     technique_options = "\n".join(
         f'<option value="{escape(technique_name)}">{escape(technique_name)}</option>'
@@ -855,15 +857,154 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     .rrg-arrow-head {{ fill: currentColor; }}
     .sector-rrg [data-sector-action] {{ cursor: pointer; }}
     .sector-rrg [data-sector-action]:focus {{ outline: 2px solid #2563eb; outline-offset: 2px; }}
-    .sector-rrg .rrg-svg {{ max-width: 740px; }}
-    .sector-legend {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
-    .sector-legend button {{
+    .sector-rrg-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 14px;
+      margin-bottom: 14px;
+    }}
+    .sector-rrg {{
+      min-width: 0;
+      margin-bottom: 0;
+      transition: opacity .15s;
+    }}
+    .sector-rrg.is-chart-dimmed {{ opacity: 0.42; }}
+    .sector-rrg .rrg-svg {{ max-width: 100%; width: 100%; height: auto; }}
+    .sector-chart-wrap {{ position: relative; min-width: 0; }}
+    .rrg-quad-bg {{ opacity: .55; }}
+    .rrg-quad-leading {{ fill: #dcfce7; }}
+    .rrg-quad-weakening {{ fill: #fef3c7; }}
+    .rrg-quad-lagging {{ fill: #fee2e2; }}
+    .rrg-quad-improving {{ fill: #dbeafe; }}
+    .rrg-quad-label {{ font-size: 11px; opacity: .88; }}
+    .rrg-quad-label.is-active {{ text-decoration: underline; opacity: 1; }}
+    .sector-series {{ transition: opacity .15s; }}
+    .sector-series.is-dimmed {{ opacity: 0.16; }}
+    .sector-series .sector-step-dot {{ opacity: 0; transition: opacity .15s; }}
+    .sector-series .sector-tail-arrow {{ opacity: 0; transition: opacity .15s; }}
+    .sector-series .sector-point-label {{ font-weight: 600; font-size: 11px; }}
+    .sector-series.is-selected .sector-step-dot {{ opacity: 0.95; }}
+    .sector-series.is-selected .sector-tail-arrow {{ opacity: 1; }}
+    .sector-series.is-selected .sector-tail-seg {{ stroke-width: 2.8; stroke-opacity: 1; }}
+    .sector-series.is-selected .sector-tail-polyline {{ stroke-opacity: 0.45; stroke-width: 2.2; }}
+    .sector-series.is-selected .sector-point-label {{ font-weight: 800; font-size: 12px; }}
+    .sector-series.is-selected .sector-point {{ stroke-width: 2.4; }}
+    .sector-tooltip {{
+      position: absolute;
+      z-index: 15;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      line-height: 1.4;
+      box-shadow: var(--shadow);
+      max-width: 240px;
+    }}
+    .sector-tooltip[hidden] {{ display: none; }}
+    .sector-tooltip strong {{ display: block; font-size: 12.5px; margin-bottom: 2px; }}
+    .sector-tooltip span {{ display: block; color: #cbd5e1; font-size: 11.5px; }}
+    .sector-table-wrap {{
+      margin-top: 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      overflow-x: auto;
+      max-width: 100%;
+      max-height: 250px;
+      overflow-y: auto;
+    }}
+    .sector-table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }}
+    .sector-table th,
+    .sector-table td {{
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      white-space: nowrap;
+    }}
+    .sector-table th:nth-child(n+3),
+    .sector-table td:nth-child(n+3) {{ text-align: right; font-variant-numeric: tabular-nums; }}
+    .sector-table thead th {{
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--soft);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: .3px;
+    }}
+    .sector-table tbody tr:last-child td {{ border-bottom: 0; }}
+    .sector-table-row {{ cursor: pointer; transition: background .12s; }}
+    .sector-table-row:hover {{ background: var(--soft); }}
+    .sector-table-row.is-selected {{ background: rgba(37, 99, 235, 0.12); font-weight: 700; }}
+    .sector-quadrant-badge {{
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 750;
+      border: 1px solid transparent;
+    }}
+    .sector-quadrant-badge.quadrant-leading {{ background: #dcfce7; color: #166534; border-color: #bbf7d0; }}
+    .sector-quadrant-badge.quadrant-improving {{ background: #dbeafe; color: #1d4ed8; border-color: #bfdbfe; }}
+    .sector-quadrant-badge.quadrant-weakening {{ background: #fef3c7; color: #b45309; border-color: #fde68a; }}
+    .sector-quadrant-badge.quadrant-lagging {{ background: #fee2e2; color: #b91c1c; border-color: #fecaca; }}
+    .sector-quadrant-badge.quadrant-neutral {{ background: var(--soft); color: var(--muted); border-color: var(--line); }}
+    .sector-status-card {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      margin: 0 0 16px;
+      padding: 12px 16px;
+      border: 1px solid var(--line);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius);
+      background: var(--panel);
+      box-shadow: var(--shadow-sm);
+    }}
+    .sector-status-card[hidden] {{ display: none; }}
+    .sector-status-card.status-leading {{ border-left-color: #16a34a; }}
+    .sector-status-card.status-improving {{ border-left-color: #2563eb; }}
+    .sector-status-card.status-weakening {{ border-left-color: #d97706; }}
+    .sector-status-card.status-lagging {{ border-left-color: #dc2626; }}
+    .sector-status-card.status-neutral {{ border-left-color: var(--line-strong); }}
+    .sector-status-main {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      min-width: 0;
+    }}
+    .sector-status-title {{ font-size: 14px; font-weight: 800; color: var(--text); }}
+    .sector-status-market {{ font-size: 12px; font-weight: 600; color: var(--muted); }}
+    .sector-status-metrics,
+    .sector-status-move,
+    .sector-status-counts {{ font-size: 12.5px; color: var(--muted); font-weight: 600; }}
+    .sector-status-move {{ color: var(--text); }}
+    .sector-status-clear {{
+      border: 1px solid var(--line-strong);
       background: var(--soft);
       color: var(--text);
-      border: 1px solid var(--line);
       border-radius: 6px;
-      padding: 6px 8px;
+      padding: 5px 10px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
     }}
+    .sector-status-clear:hover {{ border-color: var(--accent); color: var(--accent); }}
     .market-status-grid {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
@@ -1341,6 +1482,19 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       .rrg-small-label, .rrg-legend {{
         fill: #94a3b8;
       }}
+      .rrg-quad-leading {{ fill: #12391f; opacity: .58; }}
+      .rrg-quad-weakening {{ fill: #3a240d; opacity: .58; }}
+      .rrg-quad-lagging {{ fill: #3b1518; opacity: .58; }}
+      .rrg-quad-improving {{ fill: #123251; opacity: .54; }}
+      .sector-table-row.is-selected {{ background: rgba(96, 165, 250, 0.16); }}
+      .sector-quadrant-badge.quadrant-leading {{ background: #12351f; color: #4ade80; border-color: #166534; }}
+      .sector-quadrant-badge.quadrant-improving {{ background: #122a55; color: #93c5fd; border-color: #1d4ed8; }}
+      .sector-quadrant-badge.quadrant-weakening {{ background: #3b2f16; color: #fbbf24; border-color: #854d0e; }}
+      .sector-quadrant-badge.quadrant-lagging {{ background: #3f1518; color: #f87171; border-color: #7f1d1d; }}
+      .sector-tooltip {{
+        background: rgba(15, 23, 42, 0.96);
+        border-color: #475569;
+      }}
       .rrg-reference {{
         border-color: #1e3a5f;
         background: #0d1b2d;
@@ -1423,7 +1577,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       .toolbar {{ grid-template-columns: 1fr; position: static; }}
       .card-head {{ flex-direction: column; }}
       .score {{ text-align: left; }}
-      .overview-score, .market-status-grid {{ grid-template-columns: 1fr; }}
+      .overview-score, .market-status-grid, .sector-rrg-grid {{ grid-template-columns: 1fr; }}
       .stats, .metrics {{ grid-template-columns: 1fr; }}
     }}
   </style>
@@ -1508,6 +1662,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       </div>
       {sector_charts}
       <div id="filterCount" class="filter-count" aria-live="polite"></div>
+      {sector_status_card}
       <div class="layout">
         <section class="main-column">
           {coverage_rows}
@@ -1529,6 +1684,11 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     const sectorFilter = document.getElementById('sectorFilter');
     const sectorCharts = document.querySelectorAll('[data-sector-market]');
     const sectorActions = document.querySelectorAll('[data-sector-action]');
+    const sectorStatusCard = document.getElementById('sectorStatusCard');
+    const sectorSeriesByKey = new Map();
+    for (const seriesEl of document.querySelectorAll('.sector-series[data-sector-action]')) {{
+      sectorSeriesByKey.set(seriesEl.dataset.sectorAction, seriesEl);
+    }}
     const sectorsByQuadrant = new Map();
     for (const point of document.querySelectorAll('[data-sector-quadrant]')) {{
       const key = point.dataset.sectorQuadrant;
@@ -1680,6 +1840,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       const baseVisibility = new Map();
       const bestBySymbol = new Map();
       const selectedDedupCards = new Set();
+      const visibleSymbols = new Set();
       for (const node of filterable) {{
         const nodeTimeframe = node.dataset.timeframe || '';
         const nodeMarket = node.dataset.market || '';
@@ -1711,6 +1872,10 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
           node.style.display = visible ? '' : 'none';
           if (visible && node.classList.contains('result-card')) {{
             visibleResults += 1;
+            const sym = (node.dataset.symbol || '').trim();
+            if (sym) {{
+              visibleSymbols.add(`${{nodeMarket}}|${{sym}}`);
+            }}
           }}
           continue;
         }}
@@ -1734,6 +1899,10 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
           node.style.display = visible ? '' : 'none';
           if (visible && node.classList.contains('result-card')) {{
             visibleResults += 1;
+            const sym = (node.dataset.symbol || '').trim();
+            if (sym) {{
+              visibleSymbols.add(`${{node.dataset.market || ''}}|${{sym}}`);
+            }}
           }}
         }}
       }}
@@ -1741,7 +1910,245 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         coverageSection.style.display = status === 'coverage' || !filtersActive ? '' : 'none';
       }}
       filterCount.textContent = `${{visibleResults}} result card(s) visible`;
+      syncSectorRrg(sector, visibleSymbols.size);
     }}
+
+    function createQuadrantBadge(quadrant) {{
+      const badge = document.createElement('span');
+      const normalized = (quadrant || '').toUpperCase();
+      const cls = ['LEADING', 'IMPROVING', 'WEAKENING', 'LAGGING'].includes(normalized)
+        ? `quadrant-${{normalized.toLowerCase()}}`
+        : 'quadrant-neutral';
+      badge.className = `sector-quadrant-badge ${{cls}}`;
+      badge.textContent = normalized ? normalized.charAt(0) + normalized.slice(1).toLowerCase() : 'RRG unavailable';
+      return badge;
+    }}
+
+    function resetSectorSelectionState() {{
+      for (const chart of sectorCharts) {{
+        chart.classList.remove('is-chart-dimmed');
+        for (const seriesEl of chart.querySelectorAll('.sector-series')) {{
+          seriesEl.classList.remove('is-selected', 'is-dimmed');
+          const pt = seriesEl.querySelector('.sector-point');
+          if (pt) {{
+            pt.setAttribute('r', '5.5');
+          }}
+        }}
+        for (const quadEl of chart.querySelectorAll('.rrg-quad-label')) {{
+          quadEl.classList.remove('is-active');
+        }}
+        for (const rowEl of chart.querySelectorAll('.sector-table-row')) {{
+          rowEl.classList.remove('is-selected');
+          rowEl.setAttribute('aria-pressed', 'false');
+        }}
+      }}
+    }}
+
+    function renderSectorStatusClearButton() {{
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'sector-status-clear';
+      clearBtn.textContent = 'All sectors';
+      clearBtn.addEventListener('click', () => {{
+        if (sectorFilter) {{
+          sectorFilter.value = 'all';
+        }}
+        applyFilters();
+      }});
+      return clearBtn;
+    }}
+
+    function syncSectorRrg(sectorValue, shownStockCount) {{
+      resetSectorSelectionState();
+      if (!sectorStatusCard) {{
+        return;
+      }}
+      sectorStatusCard.replaceChildren();
+      sectorStatusCard.className = 'sector-status-card';
+      if (!sectorValue || sectorValue === 'all') {{
+        sectorStatusCard.hidden = true;
+        return;
+      }}
+      const parts = sectorValue.split('|');
+      const kind = parts[0];
+      const selMarket = parts[1] || '';
+      const selName = parts.slice(2).join('|');
+      if (kind === 'sector') {{
+        for (const chart of sectorCharts) {{
+          const chartMarket = chart.dataset.sectorMarket || '';
+          const seriesNodes = Array.from(chart.querySelectorAll('.sector-series'));
+          const matching = seriesNodes.filter((el) =>
+            chartMarket === selMarket ? el.dataset.sector === selName : el.dataset.sector === selName
+          );
+          if (matching.length > 0) {{
+            chart.classList.remove('is-chart-dimmed');
+            for (const el of seriesNodes) {{
+              const isHit = matching.includes(el);
+              el.classList.toggle('is-selected', isHit);
+              el.classList.toggle('is-dimmed', !isHit);
+              const pt = el.querySelector('.sector-point');
+              if (pt) {{
+                pt.setAttribute('r', isHit ? '8.5' : '5.5');
+              }}
+              if (isHit && el.parentNode) {{
+                el.parentNode.appendChild(el);
+              }}
+            }}
+          }} else {{
+            chart.classList.add('is-chart-dimmed');
+          }}
+          for (const rowEl of chart.querySelectorAll('.sector-table-row')) {{
+            const hit = chartMarket === selMarket && rowEl.dataset.sector === selName;
+            rowEl.classList.toggle('is-selected', hit);
+            rowEl.setAttribute('aria-pressed', hit ? 'true' : 'false');
+          }}
+        }}
+        const seriesEl = sectorSeriesByKey.get(sectorValue);
+        const quadrant = seriesEl?.dataset.quadrant || '';
+        const statusCls = ['LEADING', 'IMPROVING', 'WEAKENING', 'LAGGING'].includes(quadrant)
+          ? `status-${{quadrant.toLowerCase()}}`
+          : 'status-neutral';
+        sectorStatusCard.classList.add(statusCls);
+        const main = document.createElement('div');
+        main.className = 'sector-status-main';
+        const title = document.createElement('span');
+        title.className = 'sector-status-title';
+        title.textContent = selName;
+        const marketSpan = document.createElement('span');
+        marketSpan.className = 'sector-status-market';
+        marketSpan.textContent = selMarket;
+        main.append(title, marketSpan, createQuadrantBadge(quadrant));
+        if (seriesEl) {{
+          const metrics = document.createElement('span');
+          metrics.className = 'sector-status-metrics';
+          metrics.textContent = `RS-Ratio ${{seriesEl.dataset.rsRatio || '-'}} · RS-Momentum ${{seriesEl.dataset.rsMomentum || '-'}}`;
+          main.append(metrics);
+          if (seriesEl.dataset.move) {{
+            const move = document.createElement('span');
+            move.className = 'sector-status-move';
+            move.textContent = seriesEl.dataset.move;
+            main.append(move);
+          }}
+        }}
+        const selectedOption = sectorFilter?.selectedOptions?.[0];
+        const optionCount = Number(selectedOption?.dataset.stockCount || '0');
+        const seriesCount = Number(seriesEl?.dataset.stockCount || '0');
+        const totalStocks = Math.max(optionCount, seriesCount, shownStockCount);
+        const counts = document.createElement('span');
+        counts.className = 'sector-status-counts';
+        counts.textContent = `${{totalStocks}} ${{totalStocks === 1 ? 'stock' : 'stocks'}} in this sector · ${{shownStockCount}} shown`;
+        main.append(counts);
+        sectorStatusCard.append(main, renderSectorStatusClearButton());
+        sectorStatusCard.hidden = false;
+        return;
+      }}
+      if (kind === 'quadrant') {{
+        const selQuadrant = selName.toUpperCase();
+        let matchedSectorCount = 0;
+        for (const chart of sectorCharts) {{
+          const chartMarket = chart.dataset.sectorMarket || '';
+          const seriesNodes = Array.from(chart.querySelectorAll('.sector-series'));
+          if (chartMarket === selMarket) {{
+            chart.classList.remove('is-chart-dimmed');
+            for (const el of seriesNodes) {{
+              const isHit = (el.dataset.quadrant || '').toUpperCase() === selQuadrant;
+              if (isHit) {{
+                matchedSectorCount += 1;
+              }}
+              el.classList.toggle('is-selected', isHit);
+              el.classList.toggle('is-dimmed', !isHit);
+              const pt = el.querySelector('.sector-point');
+              if (pt) {{
+                pt.setAttribute('r', isHit ? '8.5' : '5.5');
+              }}
+              if (isHit && el.parentNode) {{
+                el.parentNode.appendChild(el);
+              }}
+            }}
+            for (const quadEl of chart.querySelectorAll('.rrg-quad-label')) {{
+              quadEl.classList.toggle('is-active', (quadEl.dataset.quadrantLabel || '') === selQuadrant);
+            }}
+            for (const rowEl of chart.querySelectorAll('.sector-table-row')) {{
+              const hit = rowEl.dataset.sectorQuadrant === sectorValue;
+              rowEl.classList.toggle('is-selected', hit);
+              rowEl.setAttribute('aria-pressed', hit ? 'true' : 'false');
+            }}
+          }} else {{
+            chart.classList.add('is-chart-dimmed');
+          }}
+        }}
+        const statusCls = ['LEADING', 'IMPROVING', 'WEAKENING', 'LAGGING'].includes(selQuadrant)
+          ? `status-${{selQuadrant.toLowerCase()}}`
+          : 'status-neutral';
+        sectorStatusCard.classList.add(statusCls);
+        const quadTitle = selQuadrant.charAt(0) + selQuadrant.slice(1).toLowerCase();
+        const main = document.createElement('div');
+        main.className = 'sector-status-main';
+        const line = document.createElement('span');
+        line.className = 'sector-status-title';
+        line.textContent = `Quadrant: ${{quadTitle}} · ${{matchedSectorCount}} ${{matchedSectorCount === 1 ? 'sector' : 'sectors'}} · ${{shownStockCount}} ${{shownStockCount === 1 ? 'stock' : 'stocks'}} shown`;
+        main.append(createQuadrantBadge(selQuadrant), line);
+        sectorStatusCard.append(main, renderSectorStatusClearButton());
+        sectorStatusCard.hidden = false;
+      }}
+    }}
+
+    function showSectorTooltip(seriesEl, clientX, clientY) {{
+      const wrap = seriesEl.closest('.sector-chart-wrap');
+      const tooltip = wrap?.querySelector('.sector-tooltip');
+      if (!wrap || !tooltip) {{
+        return;
+      }}
+      const title = document.createElement('strong');
+      title.textContent = seriesEl.dataset.sector || '';
+      const quad = seriesEl.dataset.quadrant || '';
+      const quadLine = document.createElement('span');
+      quadLine.textContent = quad ? `Quadrant: ${{quad.charAt(0) + quad.slice(1).toLowerCase()}}` : 'Quadrant: -';
+      const coordsLine = document.createElement('span');
+      coordsLine.textContent = `RS-Ratio ${{seriesEl.dataset.rsRatio || '-'}} · RS-Momentum ${{seriesEl.dataset.rsMomentum || '-'}}`;
+      const countVal = Number(seriesEl.dataset.stockCount || '0');
+      const countLine = document.createElement('span');
+      countLine.textContent = `${{countVal}} ${{countVal === 1 ? 'stock' : 'stocks'}}`;
+      tooltip.replaceChildren(title, quadLine, coordsLine, countLine);
+      tooltip.hidden = false;
+      const wrapRect = wrap.getBoundingClientRect();
+      let left = 12;
+      let top = 12;
+      if (typeof clientX === 'number' && typeof clientY === 'number' && (clientX || clientY)) {{
+        left = clientX - wrapRect.left + 12;
+        top = clientY - wrapRect.top - 12;
+      }} else {{
+        const elRect = seriesEl.getBoundingClientRect();
+        left = elRect.left - wrapRect.left + elRect.width / 2 + 10;
+        top = elRect.top - wrapRect.top - 10;
+      }}
+      const maxLeft = Math.max(8, wrap.clientWidth - tooltip.offsetWidth - 8);
+      const maxTop = Math.max(8, wrap.clientHeight - tooltip.offsetHeight - 8);
+      tooltip.style.left = `${{Math.max(8, Math.min(left, maxLeft))}}px`;
+      tooltip.style.top = `${{Math.max(8, Math.min(top, maxTop))}}px`;
+    }}
+
+    function hideSectorTooltip(wrap) {{
+      const tooltip = wrap?.querySelector('.sector-tooltip');
+      if (tooltip) {{
+        tooltip.hidden = true;
+      }}
+    }}
+
+    for (const seriesEl of document.querySelectorAll('.sector-series')) {{
+      seriesEl.addEventListener('mouseenter', (event) => showSectorTooltip(seriesEl, event.clientX, event.clientY));
+      seriesEl.addEventListener('mousemove', (event) => showSectorTooltip(seriesEl, event.clientX, event.clientY));
+      seriesEl.addEventListener('mouseleave', () => hideSectorTooltip(seriesEl.closest('.sector-chart-wrap')));
+      seriesEl.addEventListener('focus', () => showSectorTooltip(seriesEl));
+      seriesEl.addEventListener('blur', () => hideSectorTooltip(seriesEl.closest('.sector-chart-wrap')));
+    }}
+    document.addEventListener('click', (event) => {{
+      if (!event.target.closest?.('.sector-rrg')) {{
+        for (const wrap of document.querySelectorAll('.sector-chart-wrap')) {{
+          hideSectorTooltip(wrap);
+        }}
+      }}
+    }});
 
     search.addEventListener('input', applyFilters);
     timeframeFilter.addEventListener('change', applyFilters);
@@ -1754,11 +2161,18 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     sectorFilter?.addEventListener('change', applyFilters);
     for (const control of sectorActions) {{
       const selectSector = () => {{
-        sectorFilter.value = control.dataset.sectorAction;
+        if (!sectorFilter) {{
+          return;
+        }}
+        const action = control.dataset.sectorAction || 'all';
+        sectorFilter.value = sectorFilter.value === action ? 'all' : action;
+        if (control.classList.contains('sector-series')) {{
+          showSectorTooltip(control);
+        }}
         applyFilters();
       }};
       control.addEventListener('click', selectSector);
-      if (control.matches('svg *')) {{
+      if (control.matches('svg *, .sector-table-row')) {{
         control.addEventListener('keydown', (event) => {{
           if (event.key === 'Enter' || event.key === ' ') {{
             event.preventDefault();
@@ -3165,52 +3579,445 @@ def _not_configured_rows(rejected: list[dict]) -> list[dict]:
 
 
 _RRG_QUADRANTS = ("IMPROVING", "LEADING", "LAGGING", "WEAKENING")
+_SECTOR_TABLE_QUADRANT_ORDER = {"LEADING": 0, "IMPROVING": 1, "WEAKENING": 2, "LAGGING": 3}
+_SECTOR_QUADRANT_COLORS = {
+    "LEADING": "#16a34a",
+    "IMPROVING": "#2563eb",
+    "WEAKENING": "#d97706",
+    "LAGGING": "#dc2626",
+}
 
 
-def _sector_report_controls(charts: dict, rows: list[dict], markets: list[str]) -> tuple[str, str]:
+def _sector_rrg_axis_bounds(values: list[float]) -> tuple[float, float]:
+    max_dev = max((abs(float(value) - 100.0) for value in values), default=2.0)
+    padded = max(max_dev * 1.25 + 0.3, 2.0)
+    if padded <= 3.0:
+        step = 0.5
+    elif padded <= 6.0:
+        step = 1.0
+    elif padded <= 14.0:
+        step = 2.0
+    else:
+        step = 5.0
+    half = math.ceil(padded / step) * step
+    return 100.0 - half, 100.0 + half
+
+
+def _sector_rrg_ticks(low: float, high: float) -> list[float]:
+    return [low, (low + 100.0) / 2.0, 100.0, (high + 100.0) / 2.0, high]
+
+
+def _sector_tick_label(value: float) -> str:
+    return f"{value:.0f}" if abs(value - round(value)) < 1e-6 else f"{value:.1f}"
+
+
+def _sector_rrg_move_phrase(quadrant: str, series: list[tuple[float, float]]) -> str:
+    quad = str(quadrant or "").upper()
+    if len(series) < 2:
+        return f"steady in {quad.title()}"
+    dx = float(series[-1][0]) - float(series[-2][0])
+    dy = float(series[-1][1]) - float(series[-2][1])
+    if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+        return f"steady in {quad.title()}"
+    if quad == "IMPROVING":
+        if dx > 0 and (dy >= 0 or dx >= abs(dy)):
+            return "rotating toward Leading"
+        if dx <= 0 and dy > 0:
+            return "gaining momentum in Improving"
+        return "slipping back toward Lagging"
+    if quad == "LEADING":
+        if dx >= 0 and dy > 0:
+            return "strengthening in Leading"
+        if dx < 0 and dy > 0:
+            return "pulling back toward Improving"
+        return "rotating toward Weakening"
+    if quad == "WEAKENING":
+        if dx > 0 and dy > 0:
+            return "rebounding toward Leading"
+        if dx <= 0 and dy > abs(dx):
+            return "turning up toward Improving"
+        if dx > 0 and dy <= 0:
+            return "drifting lower in Weakening"
+        return "rotating toward Lagging"
+    if dy > 0 and dx >= 0:
+        return "rotating toward Improving"
+    if dy > 0 and dx < 0:
+        return "turning up toward Improving"
+    if dx > 0:
+        return "stabilizing in Lagging"
+    return "weakening further in Lagging"
+
+
+def _place_sector_labels(
+    entries: list[tuple[int, float, float, str]],
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+    width: float,
+    height: float,
+) -> dict[int, tuple[float, float, str]]:
+    if not entries:
+        return {}
+    plot_w = width - left - right
+    min_y = top + 14.0
+    max_y = height - bottom - 8.0
+    placed: list[dict] = []
+    for idx, x, y, text in entries:
+        if x > left + plot_w * 0.62:
+            anchor = "end"
+            lx = x - 9.0
+        else:
+            anchor = "start"
+            lx = x + 9.0
+        est_w = max(24.0, len(text) * 5.8)
+        x0 = lx if anchor == "start" else lx - est_w
+        x1 = lx + est_w if anchor == "start" else lx
+        ly = min(max_y, max(min_y, y - 6.0))
+        placed.append({"idx": idx, "lx": lx, "ly": ly, "anchor": anchor, "x0": x0, "x1": x1})
+
+    placed.sort(key=lambda item: item["ly"])
+    line_gap = 13.5
+    for i in range(1, len(placed)):
+        curr = placed[i]
+        for j in range(i):
+            prev = placed[j]
+            if curr["x0"] < prev["x1"] + 4.0 and prev["x0"] < curr["x1"] + 4.0:
+                if curr["ly"] - prev["ly"] < line_gap:
+                    curr["ly"] = min(max_y, prev["ly"] + line_gap)
+    for i in range(len(placed) - 2, -1, -1):
+        curr = placed[i]
+        for j in range(i + 1, len(placed)):
+            nxt = placed[j]
+            if curr["x0"] < nxt["x1"] + 4.0 and nxt["x0"] < curr["x1"] + 4.0:
+                if nxt["ly"] - curr["ly"] < line_gap:
+                    curr["ly"] = max(min_y, nxt["ly"] - line_gap)
+
+    return {item["idx"]: (item["lx"], item["ly"], item["anchor"]) for item in placed}
+
+
+def _sector_table_html(market: str, items: list[dict]) -> str:
+    sorted_rows = sorted(
+        items,
+        key=lambda item: (
+            _SECTOR_TABLE_QUADRANT_ORDER.get(str(item.get("quadrant") or "").upper(), 9),
+            -float(item.get("x") or 0.0),
+            str(item.get("sector") or ""),
+        ),
+    )
+    body_rows = []
+    for item in sorted_rows:
+        sector = str(item["sector"])
+        quadrant = str(item["quadrant"]).upper()
+        badge_cls = quadrant.lower() if quadrant in _SECTOR_TABLE_QUADRANT_ORDER else "neutral"
+        x_val = float(item["x"])
+        y_val = float(item["y"])
+        count = int(item.get("stock_count") or 0)
+        body_rows.append(
+            f'<tr class="sector-table-row" role="button" tabindex="0" aria-pressed="false" '
+            f'data-sector="{escape(sector)}" '
+            f'data-sector-action="sector|{escape(market)}|{escape(sector)}" '
+            f'data-sector-quadrant="quadrant|{escape(market)}|{escape(quadrant)}">'
+            f'<td>{escape(sector)}</td>'
+            f'<td><span class="sector-quadrant-badge quadrant-{escape(badge_cls)}">{escape(quadrant.title())}</span></td>'
+            f'<td>{x_val:.1f}</td>'
+            f'<td>{y_val:.1f}</td>'
+            f'<td>{count}</td>'
+            '</tr>'
+        )
+    return (
+        f'<div class="sector-table-wrap">'
+        f'<table class="sector-table" aria-label="{escape(market)} sector RRG table">'
+        '<thead><tr><th>Sector</th><th>Quadrant</th><th>RS-Ratio</th><th>RS-Momentum</th><th>Stocks</th></tr></thead>'
+        f'<tbody>{"".join(body_rows)}</tbody>'
+        '</table></div>'
+    )
+
+
+def _sector_rrg_chart_html(items: list[dict], market: str, title: str, subtitle: str) -> str:
+    valid_items: list[dict] = []
+    for item in items:
+        clean_series: list[tuple[float, float]] = []
+        for point in item.get("series") or []:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                continue
+            x_num = _numeric(point[0])
+            y_num = _numeric(point[1])
+            if x_num is not None and y_num is not None and math.isfinite(x_num) and math.isfinite(y_num):
+                clean_series.append((x_num, y_num))
+        if not clean_series:
+            continue
+        cleaned = dict(item)
+        cleaned["series"] = clean_series
+        cleaned["x"] = clean_series[-1][0]
+        cleaned["y"] = clean_series[-1][1]
+        valid_items.append(cleaned)
+
+    if not valid_items:
+        return ""
+
+    points = [pt for item in valid_items for pt in item["series"]]
+    xs = [pt[0] for pt in points]
+    ys = [pt[1] for pt in points]
+    x_min, x_max = _sector_rrg_axis_bounds(xs)
+    y_min, y_max = _sector_rrg_axis_bounds(ys)
+    width, height, left = 640, 420, 46
+    right = 34
+    top = 36
+    bottom = 52
+    plot_w = width - left - right
+    plot_h = height - top - bottom
+
+    def sx(value: float) -> float:
+        return left + (value - x_min) / (x_max - x_min) * plot_w
+
+    def sy(value: float) -> float:
+        return top + (y_max - value) / (y_max - y_min) * plot_h
+
+    x100 = sx(100.0)
+    y100 = sy(100.0)
+    grid_lines = []
+    for value in _sector_rrg_ticks(x_min, x_max):
+        x = sx(value)
+        grid_lines.append(f'<line class="rrg-gridline" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{height - bottom}"/>')
+        grid_lines.append(
+            f'<text class="rrg-small-label" x="{x:.1f}" y="{height - 34}" text-anchor="middle">{_sector_tick_label(value)}</text>'
+        )
+    for value in _sector_rrg_ticks(y_min, y_max):
+        y = sy(value)
+        grid_lines.append(f'<line class="rrg-gridline" x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}"/>')
+        grid_lines.append(
+            f'<text class="rrg-small-label" x="{left - 6}" y="{y + 4:.1f}" text-anchor="end">{_sector_tick_label(value)}</text>'
+        )
+
+    latest_dates = sorted({str(item.get("latest_date")) for item in valid_items if item.get("latest_date")})
+    latest_text = f" · Latest RRG row: {latest_dates[-1]}" if latest_dates else ""
+    sorted_items = sorted(valid_items, key=_rrg_overview_rank, reverse=True)
+    coords_by_idx: dict[int, list[tuple[float, float]]] = {}
+    label_entries: list[tuple[int, float, float, str]] = []
+    for idx, item in enumerate(sorted_items):
+        coords = [(sx(x), sy(y)) for x, y in item["series"]]
+        coords_by_idx[idx] = coords
+        label_entries.append((idx, coords[-1][0], coords[-1][1], str(item["sector"])))
+    label_positions = _place_sector_labels(label_entries, left, top, right, bottom, width, height)
+
+    marker_prefix = _rrg_marker_prefix(f"sector-{market}")
+    marker_defs = []
+    series_groups = []
+    for idx, item in enumerate(sorted_items):
+        coords = coords_by_idx[idx]
+        sector_name = str(item["sector"])
+        quadrant = str(item["quadrant"]).upper()
+        color = _SECTOR_QUADRANT_COLORS.get(quadrant, "#64748b")
+        marker_id = f"{marker_prefix}-arrow-{idx}"
+        marker_defs.append(
+            f'<marker id="{escape(marker_id)}" viewBox="0 0 10 10" refX="8.5" refY="5" '
+            'markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">'
+            f'<path class="rrg-arrow-head" d="M 0 0 L 10 5 L 0 10 z" style="color:{color}"></path>'
+            '</marker>'
+        )
+        tail_parts = []
+        if len(coords) >= 2:
+            points_attr = " ".join(f"{px:.1f},{py:.1f}" for px, py in coords)
+            tail_parts.append(
+                f'<polyline class="rrg-tail sector-tail-polyline" points="{points_attr}" '
+                f'fill="none" stroke="{color}" stroke-width="1.8" stroke-opacity="0.18"/>'
+            )
+            seg_total = max(1, len(coords) - 1)
+            for seg_idx in range(seg_total):
+                ax, ay = coords[seg_idx]
+                bx, by = coords[seg_idx + 1]
+                seg_opacity = 0.18 + 0.77 * ((seg_idx + 1) / seg_total)
+                tail_parts.append(
+                    f'<line class="rrg-tail sector-tail-seg" x1="{ax:.1f}" y1="{ay:.1f}" '
+                    f'x2="{bx:.1f}" y2="{by:.1f}" stroke="{color}" stroke-width="2.1" stroke-opacity="{seg_opacity:.2f}"/>'
+                )
+            for px, py in coords[:-1]:
+                tail_parts.append(f'<circle class="sector-step-dot" cx="{px:.1f}" cy="{py:.1f}" r="2.8" fill="{color}"/>')
+            x0, y0 = coords[-2]
+            x1, y1 = coords[-1]
+            dist = math.hypot(x1 - x0, y1 - y0)
+            if dist > 0.5:
+                trim = min(7.5, dist * 0.35)
+                end_x = x1 - (x1 - x0) / dist * trim
+                end_y = y1 - (y1 - y0) / dist * trim
+                tail_parts.append(
+                    f'<line class="sector-tail-arrow" x1="{x0:.1f}" y1="{y0:.1f}" '
+                    f'x2="{end_x:.1f}" y2="{end_y:.1f}" stroke="{color}" stroke-width="2.6" '
+                    f'marker-end="url(#{escape(marker_id)})"/>'
+                )
+
+        x_pt, y_pt = coords[-1]
+        lx, ly, anchor = label_positions[idx]
+        x_val = float(item["x"])
+        y_val = float(item["y"])
+        stock_count = int(item.get("stock_count") or 0)
+        move_phrase = str(item.get("move") or "")
+        latest_date = str(item.get("latest_date") or "")
+        escaped_sector = escape(sector_name)
+        action = f"sector|{escape(market)}|{escaped_sector}"
+        series_groups.append(
+            f'<g class="sector-series" role="button" tabindex="0" aria-label="{escaped_sector}" '
+            f'data-sector="{escaped_sector}" '
+            f'data-sector-action="{action}" '
+            f'data-sector-quadrant="quadrant|{escape(market)}|{escape(quadrant)}" '
+            f'data-quadrant="{escape(quadrant)}" '
+            f'data-rs-ratio="{x_val:.1f}" '
+            f'data-rs-momentum="{y_val:.1f}" '
+            f'data-stock-count="{stock_count}" '
+            f'data-move="{escape(move_phrase)}" '
+            f'data-latest-date="{escape(latest_date)}">'
+            f'<title>{escaped_sector} · {escape(quadrant.title())} · RS-Ratio {x_val:.1f} · RS-Momentum {y_val:.1f} · {stock_count} stocks</title>'
+            f'{"".join(tail_parts)}'
+            f'<circle class="sector-hit" cx="{x_pt:.1f}" cy="{y_pt:.1f}" r="14" fill="transparent"/>'
+            f'<circle class="rrg-dot sector-point" cx="{x_pt:.1f}" cy="{y_pt:.1f}" r="5.5" fill="{color}"/>'
+            f'<text class="rrg-label sector-point-label" x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}">{escaped_sector}</text>'
+            '</g>'
+        )
+
+    labels = []
+    for quadrant, lx, ly, anchor in (
+        ("IMPROVING", left + 12, top + 20, "start"),
+        ("LEADING", width - right - 12, top + 20, "end"),
+        ("LAGGING", left + 12, height - bottom - 10, "start"),
+        ("WEAKENING", width - right - 12, height - bottom - 10, "end"),
+    ):
+        quad_cls = quadrant.lower()
+        labels.append(
+            f'<text class="rrg-label rrg-quad-label quad-{quad_cls}" x="{lx}" y="{ly}" text-anchor="{anchor}" '
+            f'role="button" tabindex="0" data-sector-action="quadrant|{escape(market)}|{quadrant}" '
+            f'data-quadrant-label="{quadrant}">{quadrant.title()}</text>'
+        )
+
+    table_html = _sector_table_html(market, valid_items)
+    return f"""
+        <div class="rrg-chart-shell sector-rrg" data-sector-market="{escape(market)}">
+          <div class="rrg-chart-title"><strong>{escape(title)}</strong><span>{escape(subtitle)} · center line = 100{escape(latest_text)}</span></div>
+          <div class="sector-chart-wrap">
+            <svg class="rrg-svg" viewBox="0 0 {width} {height}" role="group" aria-label="{escape(title)}">
+              <defs>{''.join(marker_defs)}</defs>
+              <rect class="rrg-quad-bg rrg-quad-improving" x="{left}" y="{top}" width="{max(0, x100 - left):.1f}" height="{max(0, y100 - top):.1f}"/>
+              <rect class="rrg-quad-bg rrg-quad-leading" x="{x100:.1f}" y="{top}" width="{max(0, width - right - x100):.1f}" height="{max(0, y100 - top):.1f}"/>
+              <rect class="rrg-quad-bg rrg-quad-lagging" x="{left}" y="{y100:.1f}" width="{max(0, x100 - left):.1f}" height="{max(0, height - bottom - y100):.1f}"/>
+              <rect class="rrg-quad-bg rrg-quad-weakening" x="{x100:.1f}" y="{y100:.1f}" width="{max(0, width - right - x100):.1f}" height="{max(0, height - bottom - y100):.1f}"/>
+              {''.join(grid_lines)}
+              <line class="rrg-axis" x1="{left}" y1="{y100:.1f}" x2="{width - right}" y2="{y100:.1f}"/>
+              <line class="rrg-axis" x1="{x100:.1f}" y1="{top}" x2="{x100:.1f}" y2="{height - bottom}"/>
+              {''.join(labels)}
+              <g class="sector-series-layer">{''.join(series_groups)}</g>
+              <text class="rrg-legend" x="{left + plot_w / 2:.1f}" y="{height - 10}" text-anchor="middle">RS-Ratio</text>
+              <text class="rrg-legend" x="{width - 12}" y="{top + plot_h / 2:.1f}" text-anchor="middle" transform="rotate(90 {width - 12} {top + plot_h / 2:.1f})">RS-Momentum</text>
+            </svg>
+            <div class="sector-tooltip" role="tooltip" hidden></div>
+          </div>
+          {table_html}
+        </div>
+"""
+
+
+def _sector_report_controls(
+    charts: dict, rows: list[dict], markets: list[str], all_rows: list[dict] | None = None
+) -> tuple[str, str, str]:
+    if not isinstance(charts, dict):
+        charts = {}
     sectors_by_market = defaultdict(set)
+    symbol_counts: dict[tuple[str, str], set[str]] = defaultdict(set)
     for row in rows:
         if sector := _stock_sector(row):
             sectors_by_market[row["market"]].add(sector)
+    for row in (all_rows if all_rows is not None else rows):
+        if sector := _stock_sector(row):
+            symbol = str(row.get("symbol") or "").strip().upper()
+            if symbol:
+                symbol_counts[(str(row.get("market") or ""), sector)].add(symbol)
 
     groups = []
     plots = []
     for market in sorted(set(markets).intersection(BENCHMARKS)):
-        chart = charts.get(market, {})
-        sectors = chart.get("sectors", [])
-        names = sectors_by_market[market] | {item["sector"] for item in sectors}
+        raw_chart = charts.get(market)
+        chart = raw_chart if isinstance(raw_chart, dict) else {}
+        raw_sectors = chart.get("sectors")
+        sectors = [item for item in raw_sectors if isinstance(item, dict)] if isinstance(raw_sectors, list) else []
+
+        items: list[dict] = []
+        for index, item in enumerate(sectors, start=1):
+            sector_name = str(item.get("sector") or "").strip()
+            raw_series = item.get("series")
+            if not sector_name or not isinstance(raw_series, list):
+                continue
+            series: list[tuple[float, float]] = []
+            latest_date = ""
+            for point in raw_series:
+                if not isinstance(point, dict):
+                    continue
+                x_num = _numeric(point.get("x"))
+                y_num = _numeric(point.get("y"))
+                if x_num is not None and y_num is not None and math.isfinite(x_num) and math.isfinite(y_num):
+                    series.append((x_num, y_num))
+                    if point.get("date"):
+                        latest_date = str(point["date"])
+            if not series:
+                continue
+            quadrant = str(item.get("quadrant") or "").upper()
+            if quadrant not in _SECTOR_TABLE_QUADRANT_ORDER:
+                x_latest, y_latest = series[-1]
+                if x_latest >= 100 and y_latest >= 100:
+                    quadrant = "LEADING"
+                elif x_latest < 100 and y_latest >= 100:
+                    quadrant = "IMPROVING"
+                elif x_latest >= 100 and y_latest < 100:
+                    quadrant = "WEAKENING"
+                else:
+                    quadrant = "LAGGING"
+            raw_count = item.get("stock_count")
+            try:
+                rrg_count = int(raw_count) if raw_count is not None else 0
+            except (TypeError, ValueError):
+                rrg_count = 0
+            stock_count = max(len(symbol_counts.get((market, sector_name), set())), rrg_count)
+            items.append(
+                {
+                    "symbol": str(index),
+                    "sector": sector_name,
+                    "quadrant": quadrant,
+                    "x": series[-1][0],
+                    "y": series[-1][1],
+                    "series": series,
+                    "latest_date": latest_date,
+                    "stock_count": stock_count,
+                    "move": _sector_rrg_move_phrase(quadrant, series),
+                }
+            )
+
+        names = sectors_by_market[market] | {item["sector"] for item in items}
         options = [
-            f'<option value="sector|{escape(market)}|{escape(name)}">{escape(name)}</option>'
+            f'<option value="sector|{escape(market)}|{escape(name)}" data-stock-count="{len(symbol_counts.get((market, name), set()))}">{escape(name)}</option>'
             for name in sorted(names)
         ]
-        if sectors:
+        if items:
             options.extend(
                 f'<option value="quadrant|{escape(market)}|{quadrant}">{quadrant.title()} sectors</option>'
                 for quadrant in _RRG_QUADRANTS
             )
-            items = [
-                {
-                    "symbol": str(index),
-                    "sector": item["sector"],
-                    "quadrant": item["quadrant"],
-                    "series": [(point["x"], point["y"]) for point in item["series"]],
-                    "latest_date": item["series"][-1]["date"],
-                }
-                for index, item in enumerate(sectors, start=1)
-            ]
-            plots.append(_rrg_overview_chart_svg(
-                items, market, f"{market} Sector RRG", f"vs {chart['benchmark']}",
-                sector_chart=True,
-            ))
+            benchmark = str(chart.get("benchmark") or "Benchmark")
+            chart_html = _sector_rrg_chart_html(items, market, f"{market} Sector RRG", f"vs {benchmark}")
+            if chart_html:
+                plots.append(chart_html)
         groups.append(f'<optgroup label="{escape(market)}">{"".join(options)}</optgroup>')
 
     if not groups:
-        return "", ""
+        return "", "", ""
     control = (
         '<select id="sectorFilter" aria-label="Sector"><option value="all">All sectors</option>'
         + "".join(groups) + "</select>"
     )
-    return control, "".join(plots)
+    charts_html = (
+        f'<section class="sector-rrg-grid" aria-label="Sector RRG Charts">{"".join(plots)}</section>'
+        if plots
+        else ""
+    )
+    status_card = '<div id="sectorStatusCard" class="sector-status-card" hidden aria-live="polite"></div>'
+    return control, charts_html, status_card
 
 
 def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:

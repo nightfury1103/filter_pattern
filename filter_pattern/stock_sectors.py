@@ -103,6 +103,7 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
             relative = [1.0]
             ratios = []
             points = []
+            latest_count = 0
             for previous, current in zip(dates, dates[1:]):
                 key = f"{previous}/{current}"
                 pairs = [
@@ -121,6 +122,7 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
                     relative = [1.0]
                     ratios.clear()
                     continue
+                latest_count = int(total_count)
                 average_return = total_return / total_count
                 next_relative = relative[-1] * (1 + average_return) / (closes[current] / closes[previous])
                 if not isfinite(next_relative) or next_relative <= 0:
@@ -140,6 +142,7 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
                     "sector": sector,
                     "quadrant": rrg_quadrant(latest["x"], latest["y"]),
                     "series": points[-5:],
+                    "stock_count": latest_count,
                 })
         if rows:
             charts[market] = {"benchmark": label, "sectors": rows}

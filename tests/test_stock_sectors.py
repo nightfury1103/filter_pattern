@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from filter_pattern import rrg_dashboard
+from filter_pattern import report, rrg_dashboard
 from filter_pattern.models import Candle
 from filter_pattern.report import result_payload, write_combined_outputs
 from filter_pattern.stock_sectors import sector_return_totals, sector_rrg
@@ -103,6 +103,7 @@ def test_sector_rrg_computes_four_quadrants_and_five_point_tails():
     assert {row["sector"]: row["quadrant"] for row in rows} == {name: name.upper() for name in trends}
     assert all(len(row["series"]) == 5 for row in rows)
     assert all(row["series"][-1]["date"] == dates[-1].date().isoformat() for row in rows)
+    assert all(row["stock_count"] == 1 for row in rows)
 
 
 def test_combined_d1_renders_sector_filter_and_clickable_rrg(tmp_path):
@@ -136,6 +137,26 @@ def test_combined_d1_renders_sector_filter_and_clickable_rrg(tmp_path):
     assert 'data-sector=' not in re.search(r'<article [^>]*data-symbol="BTCUSDT"[^>]*>', html).group()
     assert re.search(r'<text class="rrg-small-label" x="40" y="[0-9.]+" text-anchor="end">', html)
     assert json.loads(results_file.read_text())["sector_rrg"]["US stock"]["benchmark"] == "S&P 500"
+
+    assert 'id="sectorStatusCard"' in html
+    assert html.index('id="sectorStatusCard"') < html.index('data-symbol="AAPL"')
+    for bg_cls in ("rrg-quad-leading", "rrg-quad-weakening", "rrg-quad-lagging", "rrg-quad-improving"):
+        assert bg_cls in html
+    assert ">RS-Ratio</text>" in html
+    assert ">RS-Momentum</text>" in html
+    assert 'class="sector-table"' in html
+    assert 'class="sector-table-row"' in html
+    assert 'class="sector-tooltip"' in html
+    assert 'class="rrg-tail sector-tail-polyline"' in html
+    assert 'class="sector-step-dot"' in html
+    assert 'class="sector-tail-arrow"' in html
+    assert 'data-quadrant="LEADING"' in html
+    assert 'data-rs-ratio="' in html
+    assert 'data-rs-momentum="' in html
+    assert 'data-stock-count="1"' in html
+    assert 'data-move="' in html
+    for hook in ("function syncSectorRrg", "is-chart-dimmed", "is-selected", "sectorFilter.value === action ? 'all' : action"):
+        assert hook in html
 
 
 def test_sector_rrg_skips_non_numeric_and_nan_closes_without_raising():
@@ -193,3 +214,64 @@ def test_combined_outputs_ignore_corrupt_or_missing_sector_benchmarks(tmp_path):
         write_combined_outputs([source], html_file, results_file, sector_benchmarks_path=benchmark_path)
         assert "sector_rrg" not in json.loads(results_file.read_text())
         assert 'data-sector-market="US stock"' not in html_file.read_text()
+
+
+def test_sector_rrg_axis_bounds_are_symmetric_and_padded():
+    low, high = report._sector_rrg_axis_bounds([97.5, 102.0])
+    assert low < 97.5
+    assert high > 102.0
+    assert (100.0 - low) == pytest.approx(high - 100.0)
+
+
+def test_sector_label_placement_nudges_overlapping_labels_vertically():
+    placed = report._place_sector_labels(
+        [(0, 200.0, 200.0, "Tech"), (1, 202.0, 201.0, "Health")],
+        left=46, top=36, right=34, bottom=52, width=640, height=420,
+    )
+    assert abs(placed[0][1] - placed[1][1]) >= 13.0
+
+
+def test_sector_rrg_move_phrase_and_table_sorting():
+    assert report._sector_rrg_move_phrase("IMPROVING", [(98.0, 100.2), (99.1, 100.8)]) == "rotating toward Leading"
+    assert report._sector_rrg_move_phrase("LEADING", [(101.0, 101.0)]) == "steady in Leading"
+
+    items = [
+        {"sector": "Lag", "quadrant": "LAGGING", "x": 96.0, "y": 97.0, "stock_count": 2},
+        {"sector": "LeadLow", "quadrant": "LEADING", "x": 101.0, "y": 101.0, "stock_count": 3},
+        {"sector": "LeadHigh", "quadrant": "LEADING", "x": 103.5, "y": 102.0, "stock_count": 4},
+        {"sector": "Weak", "quadrant": "WEAKENING", "x": 102.0, "y": 98.5, "stock_count": 1},
+        {"sector": "Imp", "quadrant": "IMPROVING", "x": 98.5, "y": 101.2, "stock_count": 5},
+    ]
+    table_html = report._sector_table_html("US stock", items)
+    row_order = re.findall(r'data-sector="([^"]+)"', table_html)
+    assert row_order == ["LeadHigh", "LeadLow", "Imp", "Weak", "Lag"]
+
+
+def test_sector_report_controls_degrade_gracefully_on_single_point_or_bad_data():
+    malformed = {
+        "US stock": {
+            "benchmark": "S&P 500",
+            "sectors": [
+                {"sector": "Bad", "quadrant": "LEADING", "series": [{"x": "nan", "y": 100.0}]},
+                "not-a-dict",
+                {"sector": "Single", "quadrant": "LEADING", "series": [{"date": "2026-01-10", "x": 101.2, "y": 100.8}]},
+            ],
+        }
+    }
+    control, charts_html, status_card = report._sector_report_controls(
+        malformed, [_row("AAPL", "US stock", "Single")], ["US stock"],
+    )
+    assert 'id="sectorFilter"' in control
+    assert 'data-sector="Single"' in charts_html
+    assert 'data-sector="Bad"' not in charts_html
+    assert 'class="sector-tail-arrow"' not in charts_html
+    assert 'id="sectorStatusCard"' in status_card
+
+    empty_ctrl, empty_charts, empty_status = report._sector_report_controls(
+        {"US stock": {"benchmark": "S&P 500", "sectors": [{"sector": "Bad", "series": [{"x": None, "y": None}]}]}},
+        [],
+        ["US stock"],
+    )
+    assert 'id="sectorFilter"' in empty_ctrl
+    assert empty_charts == ""
+    assert 'id="sectorStatusCard"' in empty_status
