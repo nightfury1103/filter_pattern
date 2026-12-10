@@ -1553,6 +1553,57 @@ def test_d1_report_renders_sector_status_card_table_and_two_way_sync(tmp_path: P
     assert "is-chart-dimmed" in html
 
 
+def test_d1_sector_sync_checks_market_and_preserves_focus_on_reorder(tmp_path: Path) -> None:
+    us_row = _candidate("AAPL", "bb", 90, "WAITING")
+    us_row["sector"] = "Technology"
+    vn_row = _candidate("FPT", "vcp", 85, "WAITING")
+    vn_row["market"] = "Vietnam stock"
+    vn_row["tradingview_symbol"] = "HOSE:FPT"
+    vn_row["sector"] = "Technology"
+    payload = result_payload([us_row, vn_row], [], {"timeframe": "D1"})
+    payload["sector_rrg"] = {
+        "US stock": {
+            "benchmark": "S&P 500",
+            "sectors": [
+                {
+                    "sector": "Technology",
+                    "quadrant": "IMPROVING",
+                    "stock_count": 3,
+                    "series": [
+                        {"date": "2026-06-01", "x": 98.4, "y": 100.2},
+                        {"date": "2026-06-02", "x": 99.1, "y": 100.8},
+                    ],
+                }
+            ],
+        },
+        "Vietnam stock": {
+            "benchmark": "E1VFVN30 (VN30 proxy)",
+            "sectors": [
+                {
+                    "sector": "Technology",
+                    "quadrant": "LEADING",
+                    "stock_count": 2,
+                    "series": [
+                        {"date": "2026-06-01", "x": 101.0, "y": 101.2},
+                        {"date": "2026-06-02", "x": 102.3, "y": 102.0},
+                    ],
+                }
+            ],
+        },
+    }
+    html_file = tmp_path / "d1" / "index.html"
+    report.write_html_payload(payload, html_file)
+    html = html_file.read_text()
+
+    assert 'data-sector-action="sector|US stock|Technology"' in html
+    assert 'data-sector-action="sector|Vietnam stock|Technology"' in html
+    assert "chartMarket === selMarket && el.dataset.sector === selName" in html
+    assert "chartMarket === selMarket ? el.dataset.sector === selName : el.dataset.sector === selName" not in html
+    assert "function bringSeriesToFront" in html
+    assert "parent.insertBefore(next, el)" in html
+    assert "el.parentNode.appendChild(el)" not in html
+
+
 def _candidate(symbol: str, setup: str, score: int, status: str) -> dict:
     return {
         "symbol": symbol,
@@ -1579,4 +1630,3 @@ def _candidate(symbol: str, setup: str, score: int, status: str) -> dict:
             "prior_uptrend_pct": None,
         },
     }
-    assert "visibleResults" in html

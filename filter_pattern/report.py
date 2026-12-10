@@ -1958,6 +1958,22 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       return clearBtn;
     }}
 
+    function bringSeriesToFront(el) {{
+      const parent = el?.parentNode;
+      if (!parent || el === parent.lastElementChild) {{
+        return;
+      }}
+      const active = document.activeElement;
+      let next = el.nextElementSibling;
+      while (next) {{
+        const following = next.nextElementSibling;
+        if (!active || (next !== active && !next.contains(active))) {{
+          parent.insertBefore(next, el);
+        }}
+        next = following;
+      }}
+    }}
+
     function syncSectorRrg(sectorValue, shownStockCount) {{
       resetSectorSelectionState();
       if (!sectorStatusCard) {{
@@ -1977,8 +1993,8 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         for (const chart of sectorCharts) {{
           const chartMarket = chart.dataset.sectorMarket || '';
           const seriesNodes = Array.from(chart.querySelectorAll('.sector-series'));
-          const matching = seriesNodes.filter((el) =>
-            chartMarket === selMarket ? el.dataset.sector === selName : el.dataset.sector === selName
+          const matching = seriesNodes.filter(
+            (el) => chartMarket === selMarket && el.dataset.sector === selName
           );
           if (matching.length > 0) {{
             chart.classList.remove('is-chart-dimmed');
@@ -1990,8 +2006,8 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
               if (pt) {{
                 pt.setAttribute('r', isHit ? '8.5' : '5.5');
               }}
-              if (isHit && el.parentNode) {{
-                el.parentNode.appendChild(el);
+              if (isHit) {{
+                bringSeriesToFront(el);
               }}
             }}
           }} else {{
@@ -2061,8 +2077,8 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
               if (pt) {{
                 pt.setAttribute('r', isHit ? '8.5' : '5.5');
               }}
-              if (isHit && el.parentNode) {{
-                el.parentNode.appendChild(el);
+              if (isHit) {{
+                bringSeriesToFront(el);
               }}
             }}
             for (const quadEl of chart.querySelectorAll('.rrg-quad-label')) {{
