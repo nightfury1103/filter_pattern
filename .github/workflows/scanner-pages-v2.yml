@@ -312,6 +312,16 @@ jobs:
           pattern: d1-shard-*
           path: public/d1-shards
 
+      - name: Fetch StockCharts relay data
+        if: needs.scan_d1_shard.result == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin refs/heads/data/stockcharts
+          git show FETCH_HEAD:stockcharts_rrg.json > "$RUNNER_TEMP/stockcharts_rrg.json.tmp"
+          mv "$RUNNER_TEMP/stockcharts_rrg.json.tmp" "$RUNNER_TEMP/stockcharts_rrg.json"
+
       - name: Build combined D1 report
         if: needs.scan_d1_shard.result == 'success'
         shell: bash
@@ -335,6 +345,7 @@ jobs:
             --results-out public/d1/results.json \
             --sector-benchmarks public/compass/results.json \
             --stockcharts-debug public/debug/stockcharts.json \
+            --stockcharts-relay "$RUNNER_TEMP/stockcharts_rrg.json" \
             --copy-assets
           rm -rf public/d1-shards
 

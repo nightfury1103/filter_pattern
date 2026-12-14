@@ -297,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     combine_parser.add_argument(
         "--stockcharts-debug", help="refresh the D1 Market RRG Overview and write StockCharts diagnostics to this JSON path",
     )
+    combine_parser.add_argument("--stockcharts-relay", help="optional StockCharts relay JSON for the D1 Market RRG Overview")
 
     state_parser = subparsers.add_parser(
         "watchlist-state",
@@ -497,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
                 options["sector_benchmarks_path"] = args.sector_benchmarks
             if args.stockcharts_debug:
                 options["stockcharts_debug_path"] = args.stockcharts_debug
+            if args.stockcharts_relay:
+                options["stockcharts_relay_path"] = args.stockcharts_relay
             output_path, results_path = write_combined_outputs(
                 args.inputs, args.out, args.results_out, args.copy_assets, **options,
             )

@@ -153,6 +153,21 @@ def test_pages_artifact_includes_d1_stockcharts_diagnostics() -> None:
     assert steps.index(build) < steps.index(upload)
 
 
+def test_pages_fetches_stockcharts_relay_before_d1_build() -> None:
+    workflow = Path(".github/workflows/scanner-pages-v2.yml").read_text()
+    steps = yaml.safe_load(workflow)["jobs"]["deploy"]["steps"]
+    by_name = {step["name"]: step for step in steps}
+    fetch = by_name["Fetch StockCharts relay data"]
+    build = by_name["Build combined D1 report"]
+
+    assert fetch["continue-on-error"] is True
+    assert fetch["if"] == build["if"]
+    assert steps.index(fetch) < steps.index(build)
+    assert "git fetch --depth=1 origin refs/heads/data/stockcharts" in fetch["run"]
+    assert "git show FETCH_HEAD:stockcharts_rrg.json" in fetch["run"]
+    assert '--stockcharts-relay "$RUNNER_TEMP/stockcharts_rrg.json"' in build["run"]
+
+
 def test_pages_deploy_attempts_fit_inside_the_job_timeout() -> None:
     deploy_job = yaml.safe_load(Path(".github/workflows/scanner-pages-v2.yml").read_text())["jobs"]["deploy"]
     attempts = [step for step in deploy_job["steps"] if step.get("uses") == "actions/deploy-pages@v5"]

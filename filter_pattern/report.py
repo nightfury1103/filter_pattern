@@ -115,24 +115,32 @@ def write_combined_outputs(
     copy_assets: bool = False,
     sector_benchmarks_path: str | Path | None = None,
     stockcharts_debug_path: str | Path | None = None,
+    stockcharts_relay_path: str | Path | None = None,
 ) -> tuple[Path, Path | None]:
     html_output = Path(html_output_path)
     payload = combined_result_payload(results_paths, sector_benchmarks_path)
-    if stockcharts_debug_path is not None and payload["timeframe"] == "D1":
+    if (stockcharts_debug_path is not None or stockcharts_relay_path is not None) and payload["timeframe"] == "D1":
         from .rrg_market_overview import fetch_stockcharts_overview
 
-        rows, diagnostics = fetch_stockcharts_overview()
+        rows, diagnostics, relay = fetch_stockcharts_overview(stockcharts_relay_path)
         existing_rows = payload.get("rrg_reference", {}).get("market_representatives", [])
         rows.extend(
             row for row in existing_rows if row.get("market") == "Vietnam stock" and row.get("symbol") == "E1VFVN30"
         )
-        payload["d1_market_overview"] = {
+        overview = {
             "representatives": rows,
-            "unavailable": [f'{entry["symbol"]} ({entry["error"]})' for entry in diagnostics if not entry["ok"]],
+            "unavailable": [
+                f'{entry["symbol"]} ({entry["error"]})'
+                for entry in diagnostics if not entry["ok"] and entry["symbol"] not in relay["symbols_used"]
+            ],
         }
-        debug_output = Path(stockcharts_debug_path)
-        debug_output.parent.mkdir(parents=True, exist_ok=True)
-        debug_output.write_text(json.dumps({"requests": diagnostics}, indent=2), encoding="utf-8")
+        if relay["stale"] and relay["symbols_used"]:
+            overview["stockcharts_as_of"] = relay["fetched_at"]
+        payload["d1_market_overview"] = overview
+        if stockcharts_debug_path is not None:
+            debug_output = Path(stockcharts_debug_path)
+            debug_output.parent.mkdir(parents=True, exist_ok=True)
+            debug_output.write_text(json.dumps({"requests": diagnostics, "relay": relay}, indent=2), encoding="utf-8")
     if copy_assets:
         materialize_combined_assets(payload, html_output.parent)
     results_output = None
@@ -4058,13 +4066,16 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
     original_representatives = _rrg_market_representative_items(payload, detail_items)
     overview = payload.get("d1_market_overview")
     representative_items = original_representatives
-    unavailable_note = ""
+    stockcharts_notes = ""
     if overview is not None:
         representative_items = _rrg_overview_items(overview["representatives"], include_unavailable=True)
         if unavailable := overview["unavailable"]:
-            unavailable_note = (
+            stockcharts_notes = (
                 '<p class="filter-count">StockCharts unavailable for: ' + escape(", ".join(unavailable)) + "</p>"
             )
+        if as_of := overview.get("stockcharts_as_of"):
+            fetched_at = datetime.fromisoformat(as_of).strftime("%Y-%m-%d %H:%M UTC")
+            stockcharts_notes += f'<p class="filter-count">StockCharts data as of {fetched_at}</p>'
     if not representative_items:
         return ""
 
@@ -4083,13 +4094,13 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
         "all",
         "Market Representative RRG",
         "Fixed D1 representative trails",
-        note_html=unavailable_note,
+        note_html=stockcharts_notes,
     )
     if not all_chart:
         all_chart = (
             '<div class="rrg-chart-shell" data-rrg-market="all">'
             '<div class="rrg-chart-empty">Representative RRG data is unavailable for this report.</div>'
-            f'{unavailable_note}</div>'
+            f'{stockcharts_notes}</div>'
         )
     charts = [all_chart]
     original_by_market = _rrg_items_by_market(original_representatives)
