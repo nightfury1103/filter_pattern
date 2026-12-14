@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from unittest.mock import Mock
+
+from requests import Response
+
 from filter_pattern import rrg_dashboard
 from filter_pattern.rrg_dashboard import RRGSelection, rrg_confidence, rrg_intent
 
@@ -50,30 +54,65 @@ def test_rrg_confidence_treats_lagging_rising_head_as_early_reference() -> None:
     assert confidence["blocks_pattern"] is False
 
 
-def test_stockcharts_auth_can_come_from_environment(monkeypatch) -> None:
-    seen: dict[str, str] = {}
+def _mock_stockcharts_session(monkeypatch, replies):
+    responses = []
+    for status, body in replies:
+        response = Response()
+        response.status_code = status
+        response.encoding = "utf-8"
+        response._content = body.encode("utf-8")
+        responses.append(response)
+    session = Mock()
+    session.get.side_effect = responses
+    context = Mock()
+    context.__enter__ = Mock(return_value=session)
+    context.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(rrg_dashboard.requests, "Session", Mock(return_value=context))
+    backoff = Mock()
+    monkeypatch.setattr(rrg_dashboard.time, "sleep", backoff)
+    return session, backoff
 
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
 
-        def json(self) -> dict:
-            return {"rrgdata": []}
-
-    def fake_get(url: str, **kwargs) -> FakeResponse:
-        seen["url"] = url
-        seen["headers"] = kwargs.get("headers", {})
-        return FakeResponse()
-
+def test_stockcharts_retries_invalid_json_and_unsuccessful_payload(monkeypatch, caplog) -> None:
+    session, backoff = _mock_stockcharts_session(monkeypatch, [
+        (200, "<html>challenge</html>"),
+        (200, '{"message":"denied","rrgdata":[]}'),
+        (200, '{"message":"success","rrgdata":[]}'),
+    ])
     monkeypatch.setenv("STOCKCHARTS_RRG_AUTH", "env-token")
-    monkeypatch.setattr(rrg_dashboard.requests, "get", fake_get)
+    assert rrg_dashboard._fetch_stockcharts_rrg(["XLF"], "SPY") == {"message": "success", "rrgdata": []}
+    assert session.get.call_count == 3
+    for call in session.get.call_args_list:
+        assert "auth=env-token" in call.args[0]
+        assert "_=" in call.args[0]
+        headers = call.kwargs["headers"]
+        assert "Chrome/" in headers["User-Agent"]
+        assert "application/json" in headers["Accept"]
+        assert headers["Accept-Language"].startswith("en-US")
+        assert headers["Referer"] == "https://stockcharts.com/freecharts/rrg/"
+        assert headers["Cache-Control"] == headers["Pragma"] == "no-cache"
+    assert [call.args[0] for call in backoff.call_args_list] == [2, 4]
+    assert "HTTP status 200: invalid JSON. Body: <html>challenge</html>" in caplog.text
+    assert 'HTTP status 200: unexpected JSON response. Body: {"message":"denied"' in caplog.text
 
-    rrg_dashboard._fetch_stockcharts_rrg(["XLF"], "SPY")
 
-    assert "auth=env-token" in seen["url"]
-    assert "_=" in seen["url"]
-    assert seen["headers"]["Cache-Control"] == "no-cache"
-    assert seen["headers"]["Pragma"] == "no-cache"
+def test_failed_stockcharts_representative_keeps_request_diagnostics(tmp_path, monkeypatch) -> None:
+    body = "Forbidden " + "x" * 250
+    session, backoff = _mock_stockcharts_session(monkeypatch, [(403, body)] * 3)
+
+    payload = rrg_dashboard.attach_rrg_references({"config": {"markets": "Commodity"}}, tmp_path)
+
+    reference = payload["rrg_reference"]
+    representative, = reference["market_representatives"]
+    assert representative["rrg"] == {}
+    assert representative["stockcharts_symbol"] == "$GOLD"
+    assert representative["stockcharts_error"] == "HTTP 403"
+    assert session.get.call_count == 3
+    assert backoff.call_count == 2
+    assert reference["stockcharts_requests"] == [{
+        "symbol": "$GOLD", "benchmark": "$ONE", "period": "d",
+        "http_status": 403, "attempts": 3, "ok": False, "error": "HTTP 403", "body_excerpt": body[:200],
+    }]
 
 
 def test_fialda_rrg_series_uses_ratio_and_momentum_fields() -> None:

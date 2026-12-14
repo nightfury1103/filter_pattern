@@ -141,6 +141,18 @@ def test_pages_workflow_retries_transient_deploy_failures() -> None:
     assert by_name["Verify served deployment"]["env"]["PAGE_URL"] == page_url
 
 
+def test_pages_artifact_includes_d1_stockcharts_diagnostics() -> None:
+    workflow = Path(".github/workflows/scanner-pages-v2.yml").read_text()
+    steps = yaml.safe_load(workflow)["jobs"]["deploy"]["steps"]
+    by_name = {step["name"]: step for step in steps}
+    build = by_name["Build combined D1 report"]
+    upload = by_name["Upload Pages artifact"]
+
+    assert "--stockcharts-debug public/debug/stockcharts.json" in build["run"]
+    assert upload["with"]["path"] == "public"
+    assert steps.index(build) < steps.index(upload)
+
+
 def test_pages_deploy_attempts_fit_inside_the_job_timeout() -> None:
     deploy_job = yaml.safe_load(Path(".github/workflows/scanner-pages-v2.yml").read_text())["jobs"]["deploy"]
     attempts = [step for step in deploy_job["steps"] if step.get("uses") == "actions/deploy-pages@v5"]

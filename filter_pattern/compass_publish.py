@@ -28,8 +28,6 @@ SOURCES = {
     'E1VFVN30': ('E1VFVN30', 'E1VFVN30 · Vietcap/DNSE · nghìn VND', False),
 }
 SECTOR_BENCHMARK_TICKERS = {ticker for ticker, _ in BENCHMARKS.values()}
-# DBC is an overview representative outside the seven-instrument Compass.
-REPRESENTATIVE_ONLY_TICKERS = {'DBC': 'DBC'}
 
 
 def fetch_sources() -> dict[str, list[Candle] | Exception]:
@@ -40,9 +38,8 @@ def fetch_sources() -> dict[str, list[Candle] | Exception]:
     cache.mkdir(parents=True,exist_ok=True)
     yf.set_tz_cache_location(str(cache.resolve()))
     yahoo_sources = {s: ticker for s,(ticker,_,_) in SOURCES.items() if s != 'E1VFVN30'}
-    yahoo_sources.update(REPRESENTATIVE_ONLY_TICKERS)
     yahoo = list(yahoo_sources.values())
-    print('Compass and Market RRG: refreshing Yahoo D1 sources (10y)',flush=True)
+    print('Compass: refreshing Yahoo D1 sources (10y)',flush=True)
     try:
         downloaded = load_yahoo_ohlcv_many(yahoo, period='10y', timeframe='D1')
     except Exception as exc:
@@ -71,10 +68,6 @@ def build_payload(downloaded: dict, before: date, generated_at: str) -> dict:
     is conservatively provisional; its latest quote still belongs on the chart.
     """
     assets, errors = {}, {}
-    representative_close_history = {}
-    for symbol, candles in downloaded.items():
-        if symbol != 'E1VFVN30' and isinstance(candles, list):
-            representative_close_history[symbol] = _close_history(candles[-60:])
     for symbol,(ticker,label,proxy) in SOURCES.items():
         a = {'source':label, 'source_symbol':ticker, 'proxy':proxy, 'history':[],
              'last_date':None, 'stale':False, 'latest_provisional':False}
@@ -115,7 +108,6 @@ def build_payload(downloaded: dict, before: date, generated_at: str) -> dict:
             print(f'Compass source failed for {symbol}: {type(exc).__name__}: {exc}', flush=True)
             errors[symbol] = 'Không tải được hoặc dữ liệu không đạt kiểm tra OHLC/lịch sử.'
     return {'generated_at':generated_at,'before':before.isoformat(),'models':MODELS,'assets':assets,
-            'representative_close_history':representative_close_history,
             'protocol':{**PROTOCOL,'display_timing':'Latest provider D1 bar, including provisional session',
                         'performance_timing':'Only outcomes ending strictly before the refresh UTC date'},
             'errors':errors,'mode':'scheduled_d1_refresh',

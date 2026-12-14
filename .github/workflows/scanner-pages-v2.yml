@@ -334,6 +334,7 @@ jobs:
             --out public/d1/index.html \
             --results-out public/d1/results.json \
             --sector-benchmarks public/compass/results.json \
+            --stockcharts-debug public/debug/stockcharts.json \
             --copy-assets
           rm -rf public/d1-shards
 
