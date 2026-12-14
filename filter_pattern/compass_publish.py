@@ -5,7 +5,6 @@ import argparse
 from datetime import date, datetime, timezone
 from html import escape
 import json
-from math import isfinite
 from pathlib import Path
 
 from .compass import WARMUP
@@ -15,7 +14,6 @@ from .compass_rotation_stable import MODELS, PROTOCOL, series
 from .compass_review_page import PAGE
 from .models import Candle
 from .providers import load_vnstock_ohlcv_many, load_yahoo_ohlcv_many
-from .stock_sectors import BENCHMARKS
 
 # No broker-label substitution is hidden: the displayed gold name is a proxy.
 SOURCES = {
@@ -27,7 +25,6 @@ SOURCES = {
     'SPY': ('SPY', 'SPY ETF · Yahoo', False),
     'E1VFVN30': ('E1VFVN30', 'E1VFVN30 · Vietcap/DNSE · nghìn VND', False),
 }
-SECTOR_BENCHMARK_TICKERS = {ticker for ticker, _ in BENCHMARKS.values()}
 
 
 def fetch_sources() -> dict[str, list[Candle] | Exception]:
@@ -37,9 +34,8 @@ def fetch_sources() -> dict[str, list[Candle] | Exception]:
     cache = Path('.cache/compass-yahoo')
     cache.mkdir(parents=True,exist_ok=True)
     yf.set_tz_cache_location(str(cache.resolve()))
-    yahoo_sources = {s: ticker for s,(ticker,_,_) in SOURCES.items() if s != 'E1VFVN30'}
-    yahoo = list(yahoo_sources.values())
-    print('Compass: refreshing Yahoo D1 sources (10y)',flush=True)
+    yahoo = [ticker for s,(ticker,_,_) in SOURCES.items() if s != 'E1VFVN30']
+    print('Compass: refreshing six Yahoo D1 sources (10y)',flush=True)
     try:
         downloaded = load_yahoo_ohlcv_many(yahoo, period='10y', timeframe='D1')
     except Exception as exc:
@@ -49,16 +45,8 @@ def fetch_sources() -> dict[str, list[Candle] | Exception]:
         vn = load_vnstock_ohlcv_many(['E1VFVN30'], period='10y', timeframe='D1')
     except Exception as exc:
         vn = {'E1VFVN30': exc}
-    return {s: downloaded.get(ticker, ValueError('No data returned')) for s,ticker in yahoo_sources.items()} | {
-        'E1VFVN30': vn.get('E1VFVN30', ValueError('No data returned')),
-    }
-
-
-def _close_history(candles: list[Candle]) -> list[dict]:
-    return [
-        {'date': candle.datetime.date().isoformat(), 'close': candle.close}
-        for candle in candles if isfinite(candle.close) and candle.close > 0
-    ]
+    return {s:(vn if s == 'E1VFVN30' else downloaded).get(ticker, ValueError('No data returned'))
+            for s,(ticker,_,_) in SOURCES.items()}
 
 
 def build_payload(downloaded: dict, before: date, generated_at: str) -> dict:
@@ -78,10 +66,6 @@ def build_payload(downloaded: dict, before: date, generated_at: str) -> dict:
                 raise cs
             if not cs:
                 raise ValueError('No candles returned')
-            # The sector RRG needs recent closes even when the research model's
-            # warmup or full-history continuity checks reject this asset.
-            if symbol in SECTOR_BENCHMARK_TICKERS:
-                a['close_history'] = _close_history(cs)
             # Match scanner freshness: retain the newest returned D1 candle.
             # Do not synthesize an OHLC bar from an unrelated live quote.
             a['quality'] = validate_source(cs)

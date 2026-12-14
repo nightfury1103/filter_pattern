@@ -118,11 +118,21 @@ def write_combined_outputs(
 ) -> tuple[Path, Path | None]:
     html_output = Path(html_output_path)
     payload = combined_result_payload(results_paths, sector_benchmarks_path)
-    if stockcharts_debug_path is not None:
+    if stockcharts_debug_path is not None and payload["timeframe"] == "D1":
+        from .rrg_market_overview import fetch_stockcharts_overview
+
+        rows, diagnostics = fetch_stockcharts_overview()
+        existing_rows = payload.get("rrg_reference", {}).get("market_representatives", [])
+        rows.extend(
+            row for row in existing_rows if row.get("market") == "Vietnam stock" and row.get("symbol") == "E1VFVN30"
+        )
+        payload["d1_market_overview"] = {
+            "representatives": rows,
+            "unavailable": [f'{entry["symbol"]} ({entry["error"]})' for entry in diagnostics if not entry["ok"]],
+        }
         debug_output = Path(stockcharts_debug_path)
         debug_output.parent.mkdir(parents=True, exist_ok=True)
-        requests_log = payload.get("rrg_reference", {}).get("stockcharts_requests", [])
-        debug_output.write_text(json.dumps({"requests": requests_log}, indent=2), encoding="utf-8")
+        debug_output.write_text(json.dumps({"requests": diagnostics}, indent=2), encoding="utf-8")
     if copy_assets:
         materialize_combined_assets(payload, html_output.parent)
     results_output = None
@@ -345,14 +355,11 @@ def combined_result_payload(
             if isinstance(source.get("sector_returns"), dict)
         ]
         benchmark_path = Path(sector_benchmarks_path)
-        if benchmark_path.is_file():
+        if any(totals) and benchmark_path.is_file():
             try:
                 compass = json.loads(benchmark_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                compass = {}
-            try:
                 charts = sector_rrg(totals, compass)
-            except (ValueError, TypeError, ArithmeticError):
+            except (OSError, UnicodeDecodeError, ValueError, TypeError):
                 charts = {}
             if charts:
                 payload["sector_rrg"] = charts
@@ -1645,8 +1652,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         <div class="stat"><strong>{escape(str(data_errors))}</strong><span>Data unavailable</span></div>
       </section>
       {rrg_overview}
-      {sector_charts}
-      {sector_status_card}
+      {sector_charts if timeframe == "D1" else ""}
       {compass_overview}
       <div class="toolbar">
         <input id="search" type="search" placeholder="Search symbol, setup, market, TradingView id">
@@ -1671,7 +1677,9 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         <select id="scoreFilter"><option value="0">Score 0+</option><option value="80">Score 80+</option><option value="85">Score 85+</option><option value="90">Score 90+</option><option value="95">Score 95+</option></select>
         <select id="dedupFilter"><option value="off">All pattern matches</option><option value="symbol">One chart per symbol</option></select>
       </div>
+      {sector_charts if timeframe != "D1" else ""}
       <div id="filterCount" class="filter-count" aria-live="polite"></div>
+      {sector_status_card}
       <div class="layout">
         <section class="main-column">
           {coverage_rows}
@@ -2318,26 +2326,18 @@ def _combined_rrg_reference(payloads: list[dict]) -> dict | None:
     ) else str(references[0].get("status") or "unavailable")
     combined["attached_count"] = sum(int(reference.get("attached_count") or 0) for reference in references)
     combined["errors"] = errors
-    combined["stockcharts_requests"] = [
-        entry for reference in references for entry in reference.get("stockcharts_requests") or []
-    ]
     combined["market_representatives"] = [representatives[key] for key in sorted(representatives)]
     return combined
 
 
 def _usable_market_rrg_representative(row: dict) -> bool:
-    rrg = row.get("rrg") or {}
-    symbol = str(row.get("symbol") or "").strip().upper()
-    benchmark = str(rrg.get("benchmark") or "").strip().upper()
-    if (symbol and symbol == benchmark) or str(rrg.get("source") or "").startswith("Daily closes"):
-        return False
-    intent = rrg.get("stock_intent") or {}
+    intent = ((row.get("rrg") or {}).get("stock_intent") or {})
     return str(intent.get("quadrant") or "").upper() in {
         "LEADING",
         "IMPROVING",
         "WEAKENING",
         "LAGGING",
-    } and bool(_rrg_overview_series(rrg, intent))
+    }
 
 
 def _combined_payload(payloads: list[dict], source_paths: list[str | Path]) -> dict:
@@ -4055,7 +4055,16 @@ def _sector_report_controls(
 
 def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
     detail_items = _rrg_overview_items(rows)
-    representative_items = _rrg_market_representative_items(payload, detail_items)
+    original_representatives = _rrg_market_representative_items(payload, detail_items)
+    overview = payload.get("d1_market_overview")
+    representative_items = original_representatives
+    unavailable_note = ""
+    if overview is not None:
+        representative_items = _rrg_overview_items(overview["representatives"], include_unavailable=True)
+        if unavailable := overview["unavailable"]:
+            unavailable_note = (
+                '<p class="filter-count">StockCharts unavailable for: ' + escape(", ".join(unavailable)) + "</p>"
+            )
     if not representative_items:
         return ""
 
@@ -4074,32 +4083,19 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
         "all",
         "Market Representative RRG",
         "Fixed D1 representative trails",
+        note_html=unavailable_note,
     )
     if not all_chart:
         all_chart = (
             '<div class="rrg-chart-shell" data-rrg-market="all">'
             '<div class="rrg-chart-empty">Representative RRG data is unavailable for this report.</div>'
-            '</div>'
-        )
-    unavailable_symbols = []
-    for item in representative_items:
-        if item["available"] or item["market"] == "Vietnam stock":
-            continue
-        symbol = item["stockcharts_symbol"] or item["symbol"]
-        if item["stockcharts_error"]:
-            symbol += f' ({item["stockcharts_error"]})'
-        unavailable_symbols.append(symbol)
-    unavailable_note = ""
-    if unavailable_symbols:
-        unavailable_note = (
-            '<p class="filter-count">StockCharts unavailable for: '
-            + escape(", ".join(unavailable_symbols))
-            + "</p>"
+            f'{unavailable_note}</div>'
         )
     charts = [all_chart]
+    original_by_market = _rrg_items_by_market(original_representatives)
     for market, market_items in sorted(_rrg_items_by_market(detail_items).items()):
-        if market == "Crypto" and representative_by_market.get(market):
-            market_items = [item for item in representative_by_market[market] if item.get("available", True)]
+        if market == "Crypto" and original_by_market.get(market):
+            market_items = [item for item in original_by_market[market] if item.get("available", True)]
         market_chart = _rrg_overview_chart_svg(
             market_items,
             market,
@@ -4126,7 +4122,6 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
         <div class="market-status-grid">{status_cards}</div>
         <div id="rrgChartMode" class="filter-count">All markets: representative RRG trails</div>
         {"".join(charts)}
-        {unavailable_note}
       </section>
 """
 
@@ -4138,7 +4133,7 @@ def _rrg_overview_items(rows: list[dict], include_unavailable: bool = False) -> 
         rrg = row.get("rrg") or {}
         intent = rrg.get("stock_intent") or {}
         quadrant = str(intent.get("quadrant") or "").upper()
-        available = _usable_market_rrg_representative(row) if include_unavailable else quadrant in valid_quadrants
+        available = quadrant in valid_quadrants
         if not available and not include_unavailable:
             continue
         source_symbol = str(row.get("symbol") or "").strip()
@@ -4161,9 +4156,6 @@ def _rrg_overview_items(rows: list[dict], include_unavailable: bool = False) -> 
             "dy": _numeric(intent.get("dy1")) or 0.0,
             "series": _rrg_overview_series(rrg, intent) if available else [],
             "latest_date": _rrg_latest_date(rrg) if available else "",
-            "source": str(rrg.get("source") or ""),
-            "stockcharts_symbol": str(row.get("stockcharts_symbol") or ""),
-            "stockcharts_error": str(row.get("stockcharts_error") or ""),
         }
         key = (item["timeframe"], item["market"], source_symbol)
         if key not in by_symbol or _rrg_overview_rank(item) > _rrg_overview_rank(by_symbol[key]):
@@ -4208,11 +4200,9 @@ def _rrg_overview_rank(item: dict) -> tuple[float, float, float]:
 def _rrg_overview_series(rrg: dict, intent: dict) -> list[tuple[float, float]]:
     series = []
     for point in rrg.get("rrg_series") or rrg.get("series") or []:
-        if not isinstance(point, dict):
-            continue
-        x = _numeric(point.get("x"))
-        y = _numeric(point.get("y"))
-        if x is not None and y is not None and math.isfinite(x) and math.isfinite(y):
+        x = _numeric((point or {}).get("x"))
+        y = _numeric((point or {}).get("y"))
+        if x is not None and y is not None:
             series.append((x, y))
     if len(series) >= 2:
         return series[-10:]
@@ -4222,16 +4212,17 @@ def _rrg_overview_series(rrg: dict, intent: dict) -> list[tuple[float, float]]:
     y = _numeric(latest.get("y")) or _numeric(intent.get("y"))
     dx = _numeric(intent.get("dx1")) or 0.0
     dy = _numeric(intent.get("dy1")) or 0.0
-    if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
-        return series
-    if (dx or dy) and math.isfinite(x - dx) and math.isfinite(y - dy):
+    if x is None or y is None:
+        return []
+    if dx or dy:
         return [(x - dx, y - dy), (x, y)]
     return [(x, y)]
 
 
 def _rrg_overview_chart_svg(
     items: list[dict], market: str = "all", title: str = "Daily RRG Chart",
-    subtitle: str = "Tail: older -> current", hidden: bool = False, *, sector_chart: bool = False,
+    subtitle: str = "Tail: older -> current", hidden: bool = False, *,
+    sector_chart: bool = False, note_html: str = "",
 ) -> str:
     points = [point for item in items for point in item.get("series", [])]
     if not points:
@@ -4336,7 +4327,7 @@ def _rrg_overview_chart_svg(
     shell_class = "rrg-chart-shell"
     legend = ""
     svg_role = 'role="img" aria-label="Daily RRG overview chart"'
-    axis_prefix = "" if any(item.get("source") for item in items) else "JdK "
+    axis_prefix = "JdK "
     if sector_chart:
         shell = f'data-sector-market="{escape(market)}"'
         shell_class += " sector-rrg"
@@ -4379,7 +4370,7 @@ def _rrg_overview_chart_svg(
             <text class="rrg-legend" x="{left}" y="{height - 8}">{axis_prefix}RS-Ratio</text>
             <text class="rrg-legend" x="{width - 12}" y="{top}" transform="rotate(90 {width - 12} {top})">{axis_prefix}RS-Momentum</text>
           </svg>
-          {legend}
+          {legend}{note_html}
         </div>
 """
 
@@ -4464,8 +4455,6 @@ def _rrg_market_status_card(market: str, items: list[dict]) -> str:
         quadrant = str(item.get("quadrant") or "UNAVAILABLE")
         if item.get("available", True):
             coordinates = f"RS {_fmt(item.get('x'))} · Mom {_fmt(item.get('y'))}"
-            if item.get("source"):
-                coordinates += f" · {item['source']}"
             movement = f"{_rrg_direction_arrow(item)} dx {_fmt(item.get('dx'))} / dy {_fmt(item.get('dy'))}"
         else:
             coordinates = "RRG data unavailable"

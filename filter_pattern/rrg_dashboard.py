@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import json
-import logging
 import math
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable
 from collections import defaultdict
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from datetime import timedelta
@@ -37,19 +35,6 @@ from .universe import get_universe
 
 
 STOCKCHARTS_RRG_URL = "https://stockcharts.com/d-rrg/rrg"
-STOCKCHARTS_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://stockcharts.com/freecharts/rrg/",
-    "Cache-Control": "no-cache",
-    "Pragma": "no-cache",
-}
-_stockcharts_requests: ContextVar[list[dict] | None] = ContextVar("stockcharts_requests", default=None)
-logger = logging.getLogger(__name__)
 FIALDA_RRG_URL = "https://fwtapi2.fialda.com/api/services/app/RRG/RRGData"
 FIALDA_INITIAL_DATA_URL = "https://fwtapi2.fialda.com/api/services/app/Configuration/GetInitialData"
 FIALDA_ICB_TREE_URL = "https://fwtapi2.fialda.com/api/services/app/ICB/GetIcbTree"
@@ -238,19 +223,6 @@ def rrg_confidence(intent: dict) -> dict:
 
 
 def attach_rrg_references(payload: dict, output_dir: str | Path, timeframe: str = "D1") -> dict:
-    requests_log: list[dict] = []
-    token = _stockcharts_requests.set(requests_log)
-    try:
-        _attach_rrg_references(payload, output_dir, timeframe, requests_log)
-    finally:
-        _stockcharts_requests.reset(token)
-    payload["rrg_reference"]["stockcharts_requests"] = requests_log
-    return payload
-
-
-def _attach_rrg_references(
-    payload: dict, output_dir: str | Path, timeframe: str, requests_log: list[dict],
-) -> None:
     stock_symbols: dict[str, set[str]] = defaultdict(set)
     for row in payload.get("candidates", []) + payload.get("rejected", []):
         if row.get("market") in BENCHMARKS:
@@ -268,23 +240,14 @@ def _attach_rrg_references(
         if market in RRG_REFERENCE_MARKETS:
             symbols_by_market[market].add(symbol)
 
-    representative_markets = set(symbols_by_market)
-    configured_markets = {
-        part.strip().lower() for part in str((payload.get("config") or {}).get("markets") or "").split(",")
-    }
-    representative_markets.update(
-        market for market in RRG_MARKET_REPRESENTATIVES if market.lower() in configured_markets
-    )
-
-    if not representative_markets:
+    if not any(symbols_by_market.values()):
         payload["rrg_reference"] = {
             "enabled": True,
             "status": "no_supported_symbols",
             "attached_count": 0,
-            "market_representatives": [],
             "note": "RRG reference supports US stock, Vietnam stock, crypto, forex, index, commodity, and commodity ETF symbols when data is available.",
         }
-        return
+        return payload
 
     rrg_dir = Path(output_dir) / "rrg-reference"
     _clear_images(rrg_dir)
@@ -324,9 +287,7 @@ def _attach_rrg_references(
         except Exception as exc:  # RRG is reference-only; never fail the old pattern scan.
             errors.append(f"{market}: {exc}")
 
-    market_representatives = _market_representative_rrg_rows(
-        representative_markets, representative_fetchers, errors, requests_log,
-    )
+    market_representatives = _market_representative_rrg_rows(symbols_by_market, representative_fetchers, errors)
 
     chart_cache: dict[str, Path] = {}
     attached = 0
@@ -356,64 +317,42 @@ def _attach_rrg_references(
         "errors": errors[:8],
         "note": "RRG is attached as a non-blocking reference. It does not decide whether a pattern stays on the watchlist.",
     }
+    return payload
 
 
 def _market_representative_rrg_rows(
-    markets: Iterable[str],
+    symbols_by_market: dict[str, set[str]],
     fetchers: dict[str, Callable[[list[str]], dict[str, RRGSelection]]],
     errors: list[str],
-    requests_log: Sequence[dict] = (),
 ) -> list[dict]:
     rows: list[dict] = []
-    for market in sorted(markets):
+    for market in sorted(symbols_by_market):
         symbols = RRG_MARKET_REPRESENTATIVES.get(market) or []
         if not symbols:
             continue
-        request_start = len(requests_log)
         try:
             selections = fetchers[market](symbols)
         except Exception as exc:  # Keep representative context non-blocking.
             errors.append(f"{market} representative: {exc}")
             selections = {}
-        failures = {entry["symbol"]: entry for entry in requests_log[request_start:] if not entry["ok"]}
         for symbol in symbols:
-            row = _market_representative_row(market, symbol, selections.get(symbol))
-            stockcharts_symbol = row.get("stockcharts_symbol")
-            if failure := failures.get(stockcharts_symbol):
-                status = failure["http_status"]
-                row["stockcharts_error"] = f"HTTP {status}" if status and status >= 300 else failure["error"]
-            rows.append(row)
+            selected = selections.get(symbol)
+            available = selected is not None
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "display_symbol": _market_representative_display_symbol(market, symbol),
+                    "market": market,
+                    "timeframe": "D1",
+                    "setup": "market",
+                    "evidence": {
+                        "status": "RRG_MARKET_REPRESENTATIVE" if available else "RRG_MARKET_UNAVAILABLE",
+                        "score": 0,
+                    },
+                    "rrg": _rrg_json(selected) if selected is not None else {},
+                }
+            )
     return rows
-
-
-def _market_representative_row(market: str, symbol: str, selection: RRGSelection | None) -> dict:
-    stockcharts_symbol = None
-    if market == "Crypto":
-        stockcharts_symbol = _crypto_stockcharts_symbol(symbol)
-    elif market == "Forex":
-        stockcharts_symbol = _forex_stockcharts_symbol(symbol)
-    elif market == "Index":
-        stockcharts_symbol = INDEX_STOCKCHARTS_SYMBOLS[symbol]
-    elif market in {"Commodity", "Commodity ETF"}:
-        stockcharts_symbol = _commodity_stockcharts_symbol(symbol, market)
-    elif market == "US stock":
-        stockcharts_symbol = _stockcharts_symbol(symbol)
-    return {
-        "symbol": symbol,
-        "display_symbol": _market_representative_display_symbol(market, symbol),
-        "market": market,
-        "timeframe": "D1",
-        "setup": "market",
-        "stockcharts_symbol": stockcharts_symbol,
-        "evidence": {
-            "status": "RRG_MARKET_REPRESENTATIVE" if selection else "RRG_MARKET_UNAVAILABLE",
-            "score": 0,
-        },
-        "rrg": {
-            **_rrg_json(selection),
-            "source": "StockCharts" if stockcharts_symbol else "Fialda",
-        } if selection else {},
-    }
 
 
 def _market_representative_display_symbol(market: str, symbol: str) -> str:
@@ -1069,8 +1008,6 @@ def _usstock_rrg_references(
         stockcharts_symbol = _stockcharts_symbol(symbol.upper())
         sector = sector_by_symbol.get(stockcharts_symbol.replace("/", "."), "US stock")
         benchmark = SECTOR_ETFS.get(sector, "SPY")
-        if stockcharts_symbol == benchmark:
-            benchmark = "$ONE"
         groups[(sector, benchmark)].append(stockcharts_symbol)
         display_by_stockcharts[stockcharts_symbol] = symbol
 
@@ -1162,21 +1099,20 @@ def _commodity_rrg_references(symbols: list[str], market: str) -> dict[str, RRGS
         if symbol not in symbols_by_stockcharts[stockcharts_symbol]:
             symbols_by_stockcharts[stockcharts_symbol].append(symbol)
     stockcharts_symbols = list(symbols_by_stockcharts)
+    benchmark = "DBC" if market == "Commodity ETF" else "$ONE"
     sector = "Commodity ETF" if market == "Commodity ETF" else "Commodity"
-    groups: dict[str, list[str]] = defaultdict(list)
-    for symbol in stockcharts_symbols:
-        benchmark = "DBC" if market == "Commodity ETF" and symbol != "DBC" else "$ONE"
-        groups[benchmark].append(symbol)
+    combined: dict[str, list[dict]] = {}
+    for index in range(0, len(stockcharts_symbols), RRG_CHUNK_SIZE):
+        chunk = stockcharts_symbols[index : index + RRG_CHUNK_SIZE]
+        combined.update(_series_from_stockcharts(_fetch_stockcharts_rrg(chunk, benchmark), chunk))
+        time.sleep(0.08)
+
     selections: dict[str, RRGSelection] = {}
-    for benchmark, members in groups.items():
-        for index in range(0, len(members), RRG_CHUNK_SIZE):
-            chunk = members[index : index + RRG_CHUNK_SIZE]
-            series = _series_from_stockcharts(_fetch_stockcharts_rrg(chunk, benchmark), chunk)
-            time.sleep(0.08)
-            for stockcharts_symbol, points in series.items():
-                for symbol in symbols_by_stockcharts[stockcharts_symbol]:
-                    if selection := _selection_from_points(symbol, sector, benchmark, points):
-                        selections[symbol] = selection
+    for stockcharts_symbol, points in combined.items():
+        for symbol in symbols_by_stockcharts.get(stockcharts_symbol, [stockcharts_symbol]):
+            selection = _selection_from_points(symbol, sector, benchmark, points)
+            if selection is not None:
+                selections[symbol] = selection
     return selections
 
 
@@ -1249,7 +1185,29 @@ def _safe_vn_sector_by_symbol(symbols: set[str]) -> dict[str, dict]:
 
 
 def _fetch_crypto_rrg(symbols: list[str], timeframe: str) -> dict:
-    return _fetch_stockcharts_rrg(symbols, "$ONE", _crypto_rrg_period(timeframe))
+    params = {
+        "cmd": "getrrgdata2",
+        "auth": os.getenv("STOCKCHARTS_RRG_AUTH", DEFAULT_STOCKCHARTS_AUTH),
+        "f": "json",
+        "s": ",".join(symbols),
+        "b": "$ONE",
+        "d": str(RRG_REQUEST_DAYS),
+        "p": _crypto_rrg_period(timeframe),
+        "_": str(int(time.time())),
+    }
+    response = requests.get(
+        STOCKCHARTS_RRG_URL + "?" + urlencode(params, safe="$,/"),
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "Accept": "application/json, text/plain, */*",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Referer": "https://stockcharts.com/freecharts/rrg/?period=daily&group=cryptousdbase&isArrowMode=true",
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    return response.json()
 
 
 def _crypto_stockcharts_symbol(symbol: str) -> str:
@@ -1470,93 +1428,44 @@ def _fialda_headers() -> dict[str, str]:
     }
 
 
-def _fetch_stockcharts_rrg(symbols: list[str], benchmark: str, period: str = "d") -> dict:
-    auth = os.getenv("STOCKCHARTS_RRG_AUTH", DEFAULT_STOCKCHARTS_AUTH)
+def _fetch_stockcharts_rrg(symbols: list[str], benchmark: str) -> dict:
     params = {
         "cmd": "getrrgdata2",
-        "auth": auth,
+        "auth": os.getenv("STOCKCHARTS_RRG_AUTH", DEFAULT_STOCKCHARTS_AUTH),
         "f": "json",
         "s": ",".join(symbols),
         "b": benchmark,
         "d": str(RRG_REQUEST_DAYS),
-        "p": period,
+        "p": "d",
         "_": str(int(time.time())),
     }
-    url = STOCKCHARTS_RRG_URL + "?" + urlencode(params, safe=",/")
-    with requests.Session() as session:
-        for attempt in range(1, 4):
-            status = None
-            excerpt = ""
-            payload = {}
-            try:
-                response = session.get(url, headers=STOCKCHARTS_HEADERS, timeout=15)
-                status = response.status_code
-                if not 200 <= status < 300:
-                    error = f"HTTP {status}"
-                else:
-                    payload = response.json()
-                    if (
-                        isinstance(payload, dict)
-                        and payload.get("message") == "success"
-                        and isinstance(payload.get("rrgdata"), list)
-                    ):
-                        error = None
-                    else:
-                        error = "unexpected JSON response"
-                if error:
-                    excerpt = response.text
-            except ValueError:
-                error = "invalid JSON"
-                excerpt = response.text
-            except requests.RequestException as exc:
-                error = type(exc).__name__
-            if not error:
-                break
-            excerpt = (excerpt.replace(auth, "[redacted]") if auth else excerpt)[:200]
-            logger.warning(
-                "StockCharts %s attempt %d, HTTP status %s: %s. Body: %s",
-                params["s"], attempt, status, error, excerpt,
-            )
-            if attempt < 3:
-                time.sleep(2 * attempt)
-
-    if (requests_log := _stockcharts_requests.get()) is not None:
-        for symbol in symbols:
-            entry = {
-                "symbol": symbol, "benchmark": benchmark, "period": period,
-                "http_status": status, "attempts": attempt, "ok": error is None, "error": error,
-            }
-            if error:
-                entry["body_excerpt"] = excerpt
-            requests_log.append(entry)
-    if error:
-        raise RuntimeError(f"StockCharts {params['s']}: {error}")
-    return payload
+    response = requests.get(
+        STOCKCHARTS_RRG_URL + "?" + urlencode(params, safe="$,/"),
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "Accept": "application/json, text/plain, */*",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    return response.json()
 
 
 def _series_from_stockcharts(payload: dict, symbols: list[str]) -> dict[str, list[dict]]:
     rows = payload.get("rrgdata") or []
     series = {symbol: [] for symbol in symbols}
     for row in rows:
-        if not isinstance(row, dict):
-            continue
         rrg = row.get("rrgdata") or {}
-        if not isinstance(rrg, dict):
-            continue
         for symbol in symbols:
             point = rrg.get(symbol)
-            if not isinstance(point, dict):
-                continue
-            try:
-                x, y = float(point["jdkratio"]), float(point["jdkmom"])
-            except (KeyError, TypeError, ValueError, OverflowError):
-                continue
-            if not (math.isfinite(x) and math.isfinite(y) and x > 0 and y > 0):
+            if not point or point.get("jdkratio") is None or point.get("jdkmom") is None:
                 continue
             series[symbol].append(
                 {
-                    "x": x,
-                    "y": y,
+                    "x": float(point["jdkratio"]),
+                    "y": float(point["jdkmom"]),
                     "price": point.get("price"),
                     "start": row.get("start"),
                     "end": row.get("end"),

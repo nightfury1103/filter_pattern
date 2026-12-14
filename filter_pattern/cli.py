@@ -294,7 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     combine_parser.add_argument("--results-out", help="optional combined results.json output path")
     combine_parser.add_argument("--copy-assets", action="store_true", help="copy referenced chart assets next to the combined report")
     combine_parser.add_argument("--sector-benchmarks", help="Market Compass results.json for benchmark closes")
-    combine_parser.add_argument("--stockcharts-debug", help="write StockCharts request diagnostics to this JSON path")
+    combine_parser.add_argument(
+        "--stockcharts-debug", help="refresh the D1 Market RRG Overview and write StockCharts diagnostics to this JSON path",
+    )
 
     state_parser = subparsers.add_parser(
         "watchlist-state",

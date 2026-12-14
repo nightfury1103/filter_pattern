@@ -94,8 +94,7 @@ def test_fetch_uses_existing_daily_providers_and_isolates_failure(monkeypatch):
     assert set(result)==set(cp.SOURCES)
     assert isinstance(result['E1VFVN30'],RuntimeError)
     assert calls[0][2]=={'period':'10y','timeframe':'D1'}
-    assert {'GC=F', 'BTC-USD'} <= set(calls[0][1])
-    assert 'DBC' not in calls[0][1]
+    assert 'GC=F' in calls[0][1] and 'BTC-USD' in calls[0][1]
     assert calls[1][2]=={'period':'10y','timeframe':'D1'}
 
 

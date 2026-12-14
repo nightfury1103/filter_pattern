@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 from requests import Response
 
-from filter_pattern import rrg_dashboard
+from filter_pattern import rrg_dashboard, rrg_market_overview
 from filter_pattern.rrg_dashboard import RRGSelection, rrg_confidence, rrg_intent
 
 
@@ -54,37 +56,64 @@ def test_rrg_confidence_treats_lagging_rising_head_as_early_reference() -> None:
     assert confidence["blocks_pattern"] is False
 
 
-def _mock_stockcharts_session(monkeypatch, replies):
+def test_stockcharts_auth_can_come_from_environment(monkeypatch) -> None:
+    seen: dict[str, str] = {}
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"rrgdata": []}
+
+    def fake_get(url: str, **kwargs) -> FakeResponse:
+        seen["url"] = url
+        seen["headers"] = kwargs.get("headers", {})
+        return FakeResponse()
+
+    monkeypatch.setenv("STOCKCHARTS_RRG_AUTH", "env-token")
+    monkeypatch.setattr(rrg_dashboard.requests, "get", fake_get)
+
+    rrg_dashboard._fetch_stockcharts_rrg(["XLF"], "SPY")
+
+    assert "auth=env-token" in seen["url"]
+    assert "_=" in seen["url"]
+    assert seen["headers"]["Cache-Control"] == "no-cache"
+    assert seen["headers"]["Pragma"] == "no-cache"
+
+
+def test_d1_stockcharts_overview_retries_invalid_json_and_unsuccessful_message(monkeypatch, caplog) -> None:
+    trail = [
+        {"rrgdata": {"SPY": {"jdkratio": 100 + index, "jdkmom": 101}}}
+        for index in range(4)
+    ]
     responses = []
-    for status, body in replies:
+    for body in (
+        "<html>challenge</html>",
+        json.dumps({"message": "denied", "rrgdata": trail}),
+        json.dumps({"message": "success", "rrgdata": trail}),
+    ):
         response = Response()
-        response.status_code = status
+        response.status_code = 200
         response.encoding = "utf-8"
         response._content = body.encode("utf-8")
         responses.append(response)
     session = Mock()
     session.get.side_effect = responses
-    context = Mock()
-    context.__enter__ = Mock(return_value=session)
-    context.__exit__ = Mock(return_value=False)
-    monkeypatch.setattr(rrg_dashboard.requests, "Session", Mock(return_value=context))
     backoff = Mock()
-    monkeypatch.setattr(rrg_dashboard.time, "sleep", backoff)
-    return session, backoff
-
-
-def test_stockcharts_retries_invalid_json_and_unsuccessful_payload(monkeypatch, caplog) -> None:
-    session, backoff = _mock_stockcharts_session(monkeypatch, [
-        (200, "<html>challenge</html>"),
-        (200, '{"message":"denied","rrgdata":[]}'),
-        (200, '{"message":"success","rrgdata":[]}'),
-    ])
+    monkeypatch.setattr(rrg_market_overview.time, "sleep", backoff)
     monkeypatch.setenv("STOCKCHARTS_RRG_AUTH", "env-token")
-    assert rrg_dashboard._fetch_stockcharts_rrg(["XLF"], "SPY") == {"message": "success", "rrgdata": []}
+
+    points, diagnostic = rrg_market_overview._fetch_trail(session, "SPY")
+
+    assert [(point["x"], point["y"]) for point in points] == [(100 + i, 101) for i in range(4)]
+    assert diagnostic["ok"] and diagnostic["attempts"] == 3 and diagnostic["http_status"] == 200
+    assert "body_excerpt" not in diagnostic
     assert session.get.call_count == 3
     for call in session.get.call_args_list:
-        assert "auth=env-token" in call.args[0]
-        assert "_=" in call.args[0]
+        params = parse_qs(urlsplit(call.args[0]).query)
+        assert params["auth"] == ["env-token"] and params["_"]
+        assert params["s"] == ["SPY"] and params["b"] == ["$ONE"] and params["p"] == ["d"]
         headers = call.kwargs["headers"]
         assert "Chrome/" in headers["User-Agent"]
         assert "application/json" in headers["Accept"]
@@ -93,26 +122,28 @@ def test_stockcharts_retries_invalid_json_and_unsuccessful_payload(monkeypatch, 
         assert headers["Cache-Control"] == headers["Pragma"] == "no-cache"
     assert [call.args[0] for call in backoff.call_args_list] == [2, 4]
     assert "HTTP status 200: invalid JSON. Body: <html>challenge</html>" in caplog.text
-    assert 'HTTP status 200: unexpected JSON response. Body: {"message":"denied"' in caplog.text
+    assert 'HTTP status 200: unexpected JSON response. Body: {"message": "denied"' in caplog.text
 
 
-def test_failed_stockcharts_representative_keeps_request_diagnostics(tmp_path, monkeypatch) -> None:
-    body = "Forbidden " + "x" * 250
-    session, backoff = _mock_stockcharts_session(monkeypatch, [(403, body)] * 3)
+def test_existing_reference_fetchers_keep_original_benchmarks(monkeypatch) -> None:
+    calls = []
 
-    payload = rrg_dashboard.attach_rrg_references({"config": {"markets": "Commodity"}}, tmp_path)
+    def fetch(symbols, benchmark):
+        calls.append((symbols, benchmark))
+        return {"rrgdata": [
+            {"rrgdata": {symbol: {"jdkratio": 100 + index, "jdkmom": 101} for symbol in symbols}}
+            for index in range(4)
+        ]}
 
-    reference = payload["rrg_reference"]
-    representative, = reference["market_representatives"]
-    assert representative["rrg"] == {}
-    assert representative["stockcharts_symbol"] == "$GOLD"
-    assert representative["stockcharts_error"] == "HTTP 403"
-    assert session.get.call_count == 3
-    assert backoff.call_count == 2
-    assert reference["stockcharts_requests"] == [{
-        "symbol": "$GOLD", "benchmark": "$ONE", "period": "d",
-        "http_status": 403, "attempts": 3, "ok": False, "error": "HTTP 403", "body_excerpt": body[:200],
-    }]
+    monkeypatch.setattr(rrg_dashboard, "_fetch_stockcharts_rrg", fetch)
+    monkeypatch.setattr(rrg_dashboard.time, "sleep", lambda _seconds: None)
+
+    stocks = rrg_dashboard._usstock_rrg_references(["SPY", "AAPL"], {"AAPL": "Information Technology"})
+    funds = rrg_dashboard._commodity_rrg_references(["DBC", "GLD"], "Commodity ETF")
+
+    assert calls == [(["SPY"], "SPY"), (["AAPL"], "XLK"), (["DBC", "GLD"], "DBC")]
+    assert {symbol: row.benchmark for symbol, row in stocks.items()} == {"SPY": "SPY", "AAPL": "XLK"}
+    assert {symbol: row.benchmark for symbol, row in funds.items()} == {"DBC": "DBC", "GLD": "DBC"}
 
 
 def test_fialda_rrg_series_uses_ratio_and_momentum_fields() -> None:
@@ -364,7 +395,7 @@ def test_rrg_reference_adds_daily_market_representatives(tmp_path, monkeypatch) 
     spy_selection = RRGSelection(
         symbol="SPY",
         sector="US stock",
-        benchmark="$ONE",
+        benchmark="SPY",
         latest={"x": 101.4, "y": 101.2},
         intent={"quadrant": "LEADING", "dx1": 1.2, "dy1": 1.1},
         sector_latest={},
@@ -394,27 +425,6 @@ def test_rrg_reference_adds_daily_market_representatives(tmp_path, monkeypatch) 
     assert representatives[0]["market"] == "US stock"
     assert representatives[0]["timeframe"] == "D1"
     assert representatives[0]["rrg"]["stock_intent"]["quadrant"] == "LEADING"
-
-
-def test_stockcharts_representatives_use_non_self_benchmarks(monkeypatch) -> None:
-    calls = []
-
-    def fetch(symbols, benchmark):
-        calls.append((symbols, benchmark))
-        return {"rrgdata": [
-            {"rrgdata": {symbol: {"jdkratio": 100 + index, "jdkmom": 101} for symbol in symbols}}
-            for index in range(4)
-        ]}
-
-    monkeypatch.setattr(rrg_dashboard, "_fetch_stockcharts_rrg", fetch)
-    monkeypatch.setattr(rrg_dashboard.time, "sleep", lambda _seconds: None)
-
-    stocks = rrg_dashboard._usstock_rrg_references(["SPY", "AAPL"], {"AAPL": "Information Technology"})
-    funds = rrg_dashboard._commodity_rrg_references(["DBC", "GLD"], "Commodity ETF")
-
-    assert calls == [(["SPY"], "$ONE"), (["AAPL"], "XLK"), (["DBC"], "$ONE"), (["GLD"], "DBC")]
-    assert {symbol: row.benchmark for symbol, row in stocks.items()} == {"SPY": "$ONE", "AAPL": "XLK"}
-    assert {symbol: row.benchmark for symbol, row in funds.items()} == {"DBC": "$ONE", "GLD": "DBC"}
 
 
 def test_rrg_reference_adds_btc_and_eth_crypto_market_representatives(tmp_path, monkeypatch) -> None:

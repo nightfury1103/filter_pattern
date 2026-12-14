@@ -7,10 +7,13 @@ import re
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from requests import Response
 
-from filter_pattern import compass_publish, report
+from filter_pattern import report, rrg_market_overview
 from filter_pattern.chart import _minimum_body_height, _price_label, _date_formatter, _session_positions, render_chart
 from filter_pattern.detector import detect_vcp
 from filter_pattern.models import Candle, ScanResult, SymbolSpec
@@ -339,7 +342,7 @@ def test_report_rrg_overview_uses_representatives_and_switches_market_charts(tmp
                 "market": "US stock",
                 "timeframe": "D1",
                 "rrg": {
-                    "benchmark": "$ONE",
+                    "benchmark": "SPY",
                     "sector": "US stock",
                     "latest": {"x": 101.4, "y": 101.2},
                     "rrg_series": [
@@ -1496,89 +1499,85 @@ def test_compact_watchlist_state_preserves_change_tracking_fields(tmp_path: Path
     assert current_payload["candidates"][0]["watchlist_change"] == "UNCHANGED"
 
 
-def test_combined_d1_uses_provider_trails_and_puts_sector_rrg_above_compass(tmp_path: Path) -> None:
-    dates = [datetime(2026, 8, 1) + timedelta(days=index) for index in range(30)]
+def test_combined_d1_refreshes_only_the_main_rrg_overview(tmp_path: Path, monkeypatch) -> None:
     vn = _overview_representative("E1VFVN30", "Vietnam stock", "IMPROVING")
-    vn["rrg"].update(benchmark="VNINDEX", source="Fialda")
-    spy = _overview_representative("SPY", "US stock", "LEADING")
-    spy["rrg"].update(benchmark="$ONE", source="StockCharts")
-    eth = _overview_representative("ETHUSDT", "Crypto", None, display_symbol="ETHUSD")
-    gold = _overview_representative("XAUUSD", "Commodity", None)
-    gold.update(stockcharts_symbol="$GOLD", stockcharts_error="HTTP 403")
-    legacy = _overview_representative("DBC", "Commodity ETF", "LEADING")
-    legacy["rrg"].update(benchmark="$ONE", source="Daily closes")
-    gold_request = {
-        "symbol": "$GOLD", "http_status": 403, "attempts": 3, "ok": False,
-        "error": "HTTP 403", "body_excerpt": "Forbidden",
-    }
-    spy_request = {"symbol": "SPY", "http_status": 200, "attempts": 1, "ok": True, "error": None}
-    candidate = _candidate("AAPL", "bb", 90, "WAITING")
-    candidate.update({"market": "US stock", "timeframe": "D1", "sector": "Information Technology"})
-    payload = result_payload([candidate], [], {"timeframe": "D1"})
-    payload["rrg_reference"] = {
-        "market_representatives": [vn, spy, eth, gold, legacy], "stockcharts_requests": [gold_request],
-    }
+    vn["rrg"]["benchmark"] = "VNINDEX"
+    btc = _overview_representative("BTCUSDT", "Crypto", "IMPROVING", display_symbol="BTCUSD")
+    old_spy = _overview_representative("SPY", "US stock", "LEADING")
+    old_spy["rrg"]["benchmark"] = "SPY"
+    crypto = _candidate("BTCUSDT", "bb", 90, "WAITING")
+    crypto.update(market="Crypto", timeframe="D1", rrg=btc["rrg"])
+    stock = _candidate("AAPL", "bb", 90, "WAITING")
+    stock.update(market="US stock", timeframe="D1", sector="Information Technology")
+    payload = result_payload([crypto, stock], [], {"timeframe": "D1"})
+    payload["rrg_reference"] = {"market_representatives": [vn, btc, old_spy]}
+    dates = [datetime(2026, 8, 1).date() + timedelta(days=i) for i in range(30)]
     payload["sector_returns"] = {"US stock": {"Information Technology": {
-        f"{previous.date()}/{current.date()}": [0.004, 1]
-        for previous, current in zip(dates, dates[1:])
+        f"{a}/{b}": [0.004, 1] for a, b in zip(dates, dates[1:])
     }}}
     source = tmp_path / "shard.json"
     source.write_text(json.dumps(payload))
-    other_source = tmp_path / "other-shard.json"
-    other_payload = result_payload([], [], {"timeframe": "D1"})
-    other_payload["rrg_reference"] = {"stockcharts_requests": [spy_request]}
-    other_source.write_text(json.dumps(other_payload))
+    compass = tmp_path / "compass.json"
+    history = [{"date": day.isoformat(), "close": 100 + i**2} for i, day in enumerate(dates)]
+    compass.write_text(json.dumps({
+        "assets": {"US500": {"history": history}},
+        "representative_close_history": {"XAUUSD": history, "DBC": history},
+    }))
 
-    compass_path = tmp_path / "compass"
-    compass_path.mkdir()
-    downloaded = {}
-    for index, symbol in enumerate(("SPY", "BTCUSD", "ETHUSD", "DXY", "US500", "XAUUSD", "DBC"), start=1):
-        candles = []
-        for day, when in enumerate(dates):
-            close = 100 + index * day**2 / 90
-            candles.append(Candle(when, close, close, close, close, 1))
-        downloaded[symbol] = candles
-    compass = compass_publish.build_payload(downloaded, dates[-1].date(), "2026-08-30T00:00:00Z")
-    compass["representative_close_history"] = {
-        symbol: [{"date": c.datetime.date().isoformat(), "close": c.close} for c in candles]
-        for symbol, candles in downloaded.items()
-    }
-    (compass_path / "results.json").write_text(json.dumps(compass))
-    (compass_path / "manifest.json").write_text(json.dumps({"available": 7}))
-    (compass_path / "index.html").write_text("<h1>Market Compass</h1>")
+    forbidden = "<html>Forbidden " + "x" * 250
+    requested_symbols = []
+
+    def stockcharts_get(url, **kwargs):
+        symbol = parse_qs(urlsplit(url).query)["s"][0]
+        requested_symbols.append(symbol)
+        response = Response()
+        response.encoding = "utf-8"
+        response.status_code = 403
+        response._content = forbidden.encode("utf-8")
+        if symbol == "SPY":
+            response.status_code = 200
+            response._content = json.dumps({"message": "success", "rrgdata": [
+                {"end": "2026-08-28", "rrgdata": {"SPY": {"jdkratio": 101 + i, "jdkmom": 102}}}
+                for i in range(4)
+            ]}).encode("utf-8")
+        elif symbol == "$BTCUSD":
+            response.status_code = 200
+            response._content = b'{"message":"success","rrgdata":[]}'
+        return response
+
+    session = MagicMock()
+    session.__enter__.return_value.get.side_effect = stockcharts_get
+    monkeypatch.setattr(rrg_market_overview.requests, "Session", lambda: session)
+    monkeypatch.setattr(rrg_market_overview.time, "sleep", lambda _seconds: None)
 
     html_path = tmp_path / "d1" / "index.html"
     results_path = html_path.with_name("results.json")
     debug_path = tmp_path / "debug" / "stockcharts.json"
     write_combined_outputs(
-        [source, other_source], html_path, results_path,
-        sector_benchmarks_path=compass_path / "results.json", stockcharts_debug_path=debug_path,
+        [source], html_path, results_path, sector_benchmarks_path=compass, stockcharts_debug_path=debug_path,
     )
-    assert json.loads(debug_path.read_text()) == {"requests": [gold_request, spy_request]}
 
     html = html_path.read_text()
     overview = html.split('data-rrg-market="all"', 1)[1].split("</svg>", 1)[0]
-    symbols = {"SPY", "E1VFVN30"}
-    current_symbols = re.findall(r'<circle class="rrg-dot"[^>]*><title>([^<]+) current</title>', overview)
-    assert sorted(current_symbols) == sorted(symbols)
-    assert len(re.findall(r'id="rrg-all-arrow-\d+"', overview)) == len(symbols)
+    assert set(re.findall(r'<circle class="rrg-dot"[^>]*><title>([^<]+) current</title>', overview)) == {"SPY", "E1VFVN30"}
     assert "Daily closes" not in html
-    assert "· StockCharts" in html
-    assert "· Fialda" in html
-    assert "StockCharts unavailable for: $GOLD (HTTP 403), DBC, ETHUSD" in html
-    assert html.index("</svg>", html.index('data-rrg-market="all"')) < html.index("StockCharts unavailable for")
-    assert "JdK RS-Ratio" not in overview
+    assert re.search(r"</svg>\s*<p[^>]*>StockCharts unavailable for: \$GOLD \(HTTP 403\)", html)
+    assert "$BTCUSD (no usable trail)" in html
     assert re.search(r'</section>\s+<section class="sector-rrg-grid"', html)
-    assert (
-        html.index("<h2>Market RRG Overview</h2>")
-        < html.index('class="sector-rrg-grid"')
-        < html.index('class="compass-published"')
-        < html.index('data-symbol="AAPL"')
-    )
-    representatives = json.loads(results_path.read_text())["rrg_reference"]["market_representatives"]
-    by_label = {row["display_symbol"]: row["rrg"] for row in representatives}
-    assert by_label["E1VFVN30"]["latest"] == vn["rrg"]["latest"]
-    assert by_label["SPY"]["benchmark"] == "$ONE"
+    detail = html.split('data-rrg-market="Crypto"', 1)[1].split("</svg>", 1)[0]
+    assert "BTCUSD current" in detail
+    saved = json.loads(results_path.read_text())
+    assert saved["rrg_reference"]["market_representatives"] == [btc, old_spy, vn]
+    refreshed = {row["symbol"]: row["rrg"] for row in saved["d1_market_overview"]["representatives"]}
+    assert refreshed["E1VFVN30"] == vn["rrg"]
+    assert refreshed["SPY"]["benchmark"] == "$ONE" and refreshed["SPY"]["latest"]["x"] == 104
+    diagnostics = {item["symbol"]: item for item in json.loads(debug_path.read_text())["requests"]}
+    assert diagnostics["$GOLD"] == {
+        "symbol": "$GOLD", "benchmark": "$ONE", "period": "d", "http_status": 403,
+        "attempts": 3, "ok": False, "error": "HTTP 403", "body_excerpt": forbidden[:200],
+    }
+    assert diagnostics["SPY"]["ok"] and diagnostics["SPY"]["attempts"] == 1
+    assert set(requested_symbols) == {"$GOLD", "DBC", "$BTCUSD", "$ETHUSD", "$USD", "$SPX", "SPY"}
 
 
 def test_d1_report_renders_sector_status_card_table_and_two_way_sync(tmp_path: Path) -> None:
