@@ -3,13 +3,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from filter_pattern import report
+from filter_pattern import compass_publish, report
 from filter_pattern.chart import _minimum_body_height, _price_label, _date_formatter, _session_positions, render_chart
 from filter_pattern.detector import detect_vcp
 from filter_pattern.models import Candle, ScanResult, SymbolSpec
@@ -338,7 +339,7 @@ def test_report_rrg_overview_uses_representatives_and_switches_market_charts(tmp
                 "market": "US stock",
                 "timeframe": "D1",
                 "rrg": {
-                    "benchmark": "SPY",
+                    "benchmark": "$ONE",
                     "sector": "US stock",
                     "latest": {"x": 101.4, "y": 101.2},
                     "rrg_series": [
@@ -1493,6 +1494,63 @@ def test_compact_watchlist_state_preserves_change_tracking_fields(tmp_path: Path
     current_payload = result_payload([_candidate("AAPL", "dd", 84, "WAITING")], [], {"timeframe": "D1"})
     apply_watchlist_changes(current_payload, state_path)
     assert current_payload["candidates"][0]["watchlist_change"] == "UNCHANGED"
+
+
+def test_combined_d1_recovers_market_representatives_and_puts_sector_rrg_above_compass(tmp_path: Path) -> None:
+    dates = [datetime(2026, 8, 1) + timedelta(days=index) for index in range(30)]
+    vn = _overview_representative("E1VFVN30", "Vietnam stock", "IMPROVING")
+    vn["rrg"]["benchmark"] = "VNINDEX"
+    spy = _overview_representative("SPY", "US stock", "LEADING")
+    spy["rrg"]["benchmark"] = "SPY"
+    eth = _overview_representative("ETHUSDT", "Crypto", None, display_symbol="ETHUSD")
+    candidate = _candidate("AAPL", "bb", 90, "WAITING")
+    candidate.update({"market": "US stock", "timeframe": "D1", "sector": "Information Technology"})
+    payload = result_payload([candidate], [], {"timeframe": "D1"})
+    payload["rrg_reference"] = {"market_representatives": [vn, spy, eth]}
+    payload["sector_returns"] = {"US stock": {"Information Technology": {
+        f"{previous.date()}/{current.date()}": [0.004, 1]
+        for previous, current in zip(dates, dates[1:])
+    }}}
+    source = tmp_path / "shard.json"
+    source.write_text(json.dumps(payload))
+
+    compass_path = tmp_path / "compass"
+    compass_path.mkdir()
+    downloaded = {}
+    for index, symbol in enumerate(("SPY", "BTCUSD", "ETHUSD", "DXY", "US500", "XAUUSD", "DBC"), start=1):
+        candles = []
+        for day, when in enumerate(dates):
+            close = 100 + index * day**2 / 90
+            candles.append(Candle(when, close, close, close, close, 1))
+        downloaded[symbol] = candles
+    compass = compass_publish.build_payload(downloaded, dates[-1].date(), "2026-08-30T00:00:00Z")
+    (compass_path / "results.json").write_text(json.dumps(compass))
+    (compass_path / "manifest.json").write_text(json.dumps({"available": 7}))
+    (compass_path / "index.html").write_text("<h1>Market Compass</h1>")
+
+    html_path = tmp_path / "d1" / "index.html"
+    results_path = html_path.with_name("results.json")
+    write_combined_outputs([source], html_path, results_path, sector_benchmarks_path=compass_path / "results.json")
+
+    html = html_path.read_text()
+    overview = html.split('data-rrg-market="all"', 1)[1].split("</svg>", 1)[0]
+    symbols = {"SPY", "BTCUSD", "ETHUSD", "DXY", "US500", "XAUUSD", "DBC", "E1VFVN30"}
+    current_symbols = re.findall(r'<circle class="rrg-dot"[^>]*><title>([^<]+) current</title>', overview)
+    assert sorted(current_symbols) == sorted(symbols)
+    assert len(re.findall(r'id="rrg-all-arrow-\d+"', overview)) == len(symbols)
+    assert "Daily closes (GC=F proxy)" in html
+    assert "JdK RS-Ratio" not in overview
+    assert re.search(r'</section>\s+<section class="sector-rrg-grid"', html)
+    assert (
+        html.index("<h2>Market RRG Overview</h2>")
+        < html.index('class="sector-rrg-grid"')
+        < html.index('class="compass-published"')
+        < html.index('data-symbol="AAPL"')
+    )
+    representatives = json.loads(results_path.read_text())["rrg_reference"]["market_representatives"]
+    by_label = {row["display_symbol"]: row["rrg"] for row in representatives}
+    assert by_label["E1VFVN30"]["latest"] == vn["rrg"]["latest"]
+    assert all(by_label[symbol]["benchmark"] == "$ONE" for symbol in symbols - {"E1VFVN30"})
 
 
 def test_d1_report_renders_sector_status_card_table_and_two_way_sync(tmp_path: Path) -> None:

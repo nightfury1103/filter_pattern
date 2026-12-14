@@ -30,7 +30,7 @@ from .models import Candle, ScanResult, SymbolSpec, VCPConfig
 from .providers import load_ccxt_ohlcv_many, load_yahoo_ohlcv_many
 from .providers import load_vnstock_ohlcv_many
 from .scanner import _apply_ema_side_guard, _apply_near_trigger_volume_signal, _setups_to_scan
-from .stock_sectors import BENCHMARKS, assign_stock_sectors
+from .stock_sectors import BENCHMARKS, assign_stock_sectors, close_rrg_point, daily_closes
 from .universe import get_universe
 
 
@@ -336,22 +336,51 @@ def _market_representative_rrg_rows(
             errors.append(f"{market} representative: {exc}")
             selections = {}
         for symbol in symbols:
-            selected = selections.get(symbol)
-            available = selected is not None
-            rows.append(
-                {
-                    "symbol": symbol,
-                    "display_symbol": _market_representative_display_symbol(market, symbol),
-                    "market": market,
-                    "timeframe": "D1",
-                    "setup": "market",
-                    "evidence": {
-                        "status": "RRG_MARKET_REPRESENTATIVE" if available else "RRG_MARKET_UNAVAILABLE",
-                        "score": 0,
-                    },
-                    "rrg": _rrg_json(selected) if selected is not None else {},
-                }
-            )
+            rows.append(_market_representative_row(market, symbol, selections.get(symbol)))
+    return rows
+
+
+def _market_representative_row(market: str, symbol: str, selection: RRGSelection | None) -> dict:
+    return {
+        "symbol": symbol,
+        "display_symbol": _market_representative_display_symbol(market, symbol),
+        "market": market,
+        "timeframe": "D1",
+        "setup": "market",
+        "evidence": {
+            "status": "RRG_MARKET_REPRESENTATIVE" if selection else "RRG_MARKET_UNAVAILABLE",
+            "score": 0,
+        },
+        "rrg": _rrg_json(selection) if selection else {},
+    }
+
+
+def market_representatives_from_closes(compass: dict) -> list[dict]:
+    """Build $ONE fallback trails from the latest available daily closes."""
+    history = compass.get("representative_close_history")
+    if not isinstance(history, dict):
+        return []
+    rows = []
+    for market, symbols in RRG_MARKET_REPRESENTATIVES.items():
+        if market == "Vietnam stock":  # Fialda's trail uses VNINDEX.
+            continue
+        for symbol in symbols:
+            label = _market_representative_display_symbol(market, symbol)
+            relative, ratios, points = [], [], []
+            try:
+                for date, close in sorted(daily_closes(history.get(label)).items()):
+                    relative.append(close)  # Dividing by the constant $ONE leaves the close unchanged.
+                    if point := close_rrg_point(date, relative, ratios):
+                        if not all(math.isfinite(point[key]) and point[key] > 0 for key in ("x", "y")):
+                            points.clear()
+                            break
+                        points.append(point)
+            except ArithmeticError:
+                continue
+            if selection := _selection_from_points(symbol, market, "$ONE", points):
+                row = _market_representative_row(market, symbol, selection)
+                row["rrg"]["source"] = "Daily closes (GC=F proxy)" if symbol == "XAUUSD" else "Daily closes"
+                rows.append(row)
     return rows
 
 
@@ -1008,6 +1037,8 @@ def _usstock_rrg_references(
         stockcharts_symbol = _stockcharts_symbol(symbol.upper())
         sector = sector_by_symbol.get(stockcharts_symbol.replace("/", "."), "US stock")
         benchmark = SECTOR_ETFS.get(sector, "SPY")
+        if stockcharts_symbol == benchmark:
+            benchmark = "$ONE"
         groups[(sector, benchmark)].append(stockcharts_symbol)
         display_by_stockcharts[stockcharts_symbol] = symbol
 
@@ -1099,20 +1130,21 @@ def _commodity_rrg_references(symbols: list[str], market: str) -> dict[str, RRGS
         if symbol not in symbols_by_stockcharts[stockcharts_symbol]:
             symbols_by_stockcharts[stockcharts_symbol].append(symbol)
     stockcharts_symbols = list(symbols_by_stockcharts)
-    benchmark = "DBC" if market == "Commodity ETF" else "$ONE"
     sector = "Commodity ETF" if market == "Commodity ETF" else "Commodity"
-    combined: dict[str, list[dict]] = {}
-    for index in range(0, len(stockcharts_symbols), RRG_CHUNK_SIZE):
-        chunk = stockcharts_symbols[index : index + RRG_CHUNK_SIZE]
-        combined.update(_series_from_stockcharts(_fetch_stockcharts_rrg(chunk, benchmark), chunk))
-        time.sleep(0.08)
-
+    groups: dict[str, list[str]] = defaultdict(list)
+    for symbol in stockcharts_symbols:
+        benchmark = "DBC" if market == "Commodity ETF" and symbol != "DBC" else "$ONE"
+        groups[benchmark].append(symbol)
     selections: dict[str, RRGSelection] = {}
-    for stockcharts_symbol, points in combined.items():
-        for symbol in symbols_by_stockcharts.get(stockcharts_symbol, [stockcharts_symbol]):
-            selection = _selection_from_points(symbol, sector, benchmark, points)
-            if selection is not None:
-                selections[symbol] = selection
+    for benchmark, members in groups.items():
+        for index in range(0, len(members), RRG_CHUNK_SIZE):
+            chunk = members[index : index + RRG_CHUNK_SIZE]
+            series = _series_from_stockcharts(_fetch_stockcharts_rrg(chunk, benchmark), chunk)
+            time.sleep(0.08)
+            for stockcharts_symbol, points in series.items():
+                for symbol in symbols_by_stockcharts[stockcharts_symbol]:
+                    if selection := _selection_from_points(symbol, sector, benchmark, points):
+                        selections[symbol] = selection
     return selections
 
 

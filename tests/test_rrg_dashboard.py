@@ -325,7 +325,7 @@ def test_rrg_reference_adds_daily_market_representatives(tmp_path, monkeypatch) 
     spy_selection = RRGSelection(
         symbol="SPY",
         sector="US stock",
-        benchmark="SPY",
+        benchmark="$ONE",
         latest={"x": 101.4, "y": 101.2},
         intent={"quadrant": "LEADING", "dx1": 1.2, "dy1": 1.1},
         sector_latest={},
@@ -355,6 +355,27 @@ def test_rrg_reference_adds_daily_market_representatives(tmp_path, monkeypatch) 
     assert representatives[0]["market"] == "US stock"
     assert representatives[0]["timeframe"] == "D1"
     assert representatives[0]["rrg"]["stock_intent"]["quadrant"] == "LEADING"
+
+
+def test_stockcharts_representatives_use_non_self_benchmarks(monkeypatch) -> None:
+    calls = []
+
+    def fetch(symbols, benchmark):
+        calls.append((symbols, benchmark))
+        return {"rrgdata": [
+            {"rrgdata": {symbol: {"jdkratio": 100 + index, "jdkmom": 101} for symbol in symbols}}
+            for index in range(4)
+        ]}
+
+    monkeypatch.setattr(rrg_dashboard, "_fetch_stockcharts_rrg", fetch)
+    monkeypatch.setattr(rrg_dashboard.time, "sleep", lambda _seconds: None)
+
+    stocks = rrg_dashboard._usstock_rrg_references(["SPY", "AAPL"], {"AAPL": "Information Technology"})
+    funds = rrg_dashboard._commodity_rrg_references(["DBC", "GLD"], "Commodity ETF")
+
+    assert calls == [(["SPY"], "$ONE"), (["AAPL"], "XLK"), (["DBC"], "$ONE"), (["GLD"], "DBC")]
+    assert {symbol: row.benchmark for symbol, row in stocks.items()} == {"SPY": "$ONE", "AAPL": "XLK"}
+    assert {symbol: row.benchmark for symbol, row in funds.items()} == {"DBC": "$ONE", "GLD": "DBC"}
 
 
 def test_rrg_reference_adds_btc_and_eth_crypto_market_representatives(tmp_path, monkeypatch) -> None:

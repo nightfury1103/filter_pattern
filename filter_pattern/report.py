@@ -339,11 +339,22 @@ def combined_result_payload(
             if isinstance(source.get("sector_returns"), dict)
         ]
         benchmark_path = Path(sector_benchmarks_path)
-        if any(totals) and benchmark_path.is_file():
+        if benchmark_path.is_file():
             try:
                 compass = json.loads(benchmark_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                compass = {}
+            if isinstance(compass, dict) and payload.get("timeframe") == "D1":
+                from .rrg_dashboard import market_representatives_from_closes
+
+                fallback = market_representatives_from_closes(compass)
+                if fallback:
+                    payload["rrg_reference"] = _combined_rrg_reference([
+                        payload, {"rrg_reference": {"enabled": True, "market_representatives": fallback}},
+                    ])
+            try:
                 charts = sector_rrg(totals, compass)
-            except (OSError, ValueError, TypeError, OverflowError):
+            except (ValueError, TypeError, ArithmeticError):
                 charts = {}
             if charts:
                 payload["sector_rrg"] = charts
@@ -1636,6 +1647,8 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         <div class="stat"><strong>{escape(str(data_errors))}</strong><span>Data unavailable</span></div>
       </section>
       {rrg_overview}
+      {sector_charts}
+      {sector_status_card}
       {compass_overview}
       <div class="toolbar">
         <input id="search" type="search" placeholder="Search symbol, setup, market, TradingView id">
@@ -1660,9 +1673,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         <select id="scoreFilter"><option value="0">Score 0+</option><option value="80">Score 80+</option><option value="85">Score 85+</option><option value="90">Score 90+</option><option value="95">Score 95+</option></select>
         <select id="dedupFilter"><option value="off">All pattern matches</option><option value="symbol">One chart per symbol</option></select>
       </div>
-      {sector_charts}
       <div id="filterCount" class="filter-count" aria-live="polite"></div>
-      {sector_status_card}
       <div class="layout">
         <section class="main-column">
           {coverage_rows}
@@ -1683,7 +1694,6 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     const marketFilter = document.getElementById('marketFilter');
     const sectorFilter = document.getElementById('sectorFilter');
     const sectorCharts = document.querySelectorAll('[data-sector-market]');
-    const rrgOverview = document.querySelector('.rrg-overview');
     const sectorActions = document.querySelectorAll('[data-sector-action]');
     const sectorStatusCard = document.getElementById('sectorStatusCard');
     const sectorSeriesByKey = new Map();
@@ -1759,9 +1769,6 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     }}, true);
 
     function updateRrgOverview(market) {{
-      if (rrgOverview) {{
-        rrgOverview.hidden = Array.from(sectorCharts).some(chart => chart.dataset.sectorMarket === market);
-      }}
       const shells = Array.from(document.querySelectorAll('[data-rrg-market]'));
       if (!shells.length) {{
         return;
@@ -2318,13 +2325,18 @@ def _combined_rrg_reference(payloads: list[dict]) -> dict | None:
 
 
 def _usable_market_rrg_representative(row: dict) -> bool:
-    intent = ((row.get("rrg") or {}).get("stock_intent") or {})
+    rrg = row.get("rrg") or {}
+    symbol = str(row.get("symbol") or "").strip().upper()
+    benchmark = str(rrg.get("benchmark") or "").strip().upper()
+    if symbol and symbol == benchmark:
+        return False
+    intent = rrg.get("stock_intent") or {}
     return str(intent.get("quadrant") or "").upper() in {
         "LEADING",
         "IMPROVING",
         "WEAKENING",
         "LAGGING",
-    }
+    } and bool(_rrg_overview_series(rrg, intent))
 
 
 def _combined_payload(payloads: list[dict], source_paths: list[str | Path]) -> dict:
@@ -4109,7 +4121,7 @@ def _rrg_overview_items(rows: list[dict], include_unavailable: bool = False) -> 
         rrg = row.get("rrg") or {}
         intent = rrg.get("stock_intent") or {}
         quadrant = str(intent.get("quadrant") or "").upper()
-        available = quadrant in valid_quadrants
+        available = _usable_market_rrg_representative(row) if include_unavailable else quadrant in valid_quadrants
         if not available and not include_unavailable:
             continue
         source_symbol = str(row.get("symbol") or "").strip()
@@ -4132,6 +4144,7 @@ def _rrg_overview_items(rows: list[dict], include_unavailable: bool = False) -> 
             "dy": _numeric(intent.get("dy1")) or 0.0,
             "series": _rrg_overview_series(rrg, intent) if available else [],
             "latest_date": _rrg_latest_date(rrg) if available else "",
+            "source": str(rrg.get("source") or ""),
         }
         key = (item["timeframe"], item["market"], source_symbol)
         if key not in by_symbol or _rrg_overview_rank(item) > _rrg_overview_rank(by_symbol[key]):
@@ -4176,9 +4189,11 @@ def _rrg_overview_rank(item: dict) -> tuple[float, float, float]:
 def _rrg_overview_series(rrg: dict, intent: dict) -> list[tuple[float, float]]:
     series = []
     for point in rrg.get("rrg_series") or rrg.get("series") or []:
-        x = _numeric((point or {}).get("x"))
-        y = _numeric((point or {}).get("y"))
-        if x is not None and y is not None:
+        if not isinstance(point, dict):
+            continue
+        x = _numeric(point.get("x"))
+        y = _numeric(point.get("y"))
+        if x is not None and y is not None and math.isfinite(x) and math.isfinite(y):
             series.append((x, y))
     if len(series) >= 2:
         return series[-10:]
@@ -4188,9 +4203,9 @@ def _rrg_overview_series(rrg: dict, intent: dict) -> list[tuple[float, float]]:
     y = _numeric(latest.get("y")) or _numeric(intent.get("y"))
     dx = _numeric(intent.get("dx1")) or 0.0
     dy = _numeric(intent.get("dy1")) or 0.0
-    if x is None or y is None:
-        return []
-    if dx or dy:
+    if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
+        return series
+    if (dx or dy) and math.isfinite(x - dx) and math.isfinite(y - dy):
         return [(x - dx, y - dy), (x, y)]
     return [(x, y)]
 
@@ -4302,7 +4317,7 @@ def _rrg_overview_chart_svg(
     shell_class = "rrg-chart-shell"
     legend = ""
     svg_role = 'role="img" aria-label="Daily RRG overview chart"'
-    axis_prefix = "JdK "
+    axis_prefix = "" if any(item.get("source") for item in items) else "JdK "
     if sector_chart:
         shell = f'data-sector-market="{escape(market)}"'
         shell_class += " sector-rrg"
@@ -4430,6 +4445,8 @@ def _rrg_market_status_card(market: str, items: list[dict]) -> str:
         quadrant = str(item.get("quadrant") or "UNAVAILABLE")
         if item.get("available", True):
             coordinates = f"RS {_fmt(item.get('x'))} · Mom {_fmt(item.get('y'))}"
+            if item.get("source"):
+                coordinates += f" · {item['source']}"
             movement = f"{_rrg_direction_arrow(item)} dx {_fmt(item.get('dx'))} / dy {_fmt(item.get('dy'))}"
         else:
             coordinates = "RRG data unavailable"

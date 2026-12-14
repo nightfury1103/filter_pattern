@@ -91,10 +91,10 @@ def test_fetch_uses_existing_daily_providers_and_isolates_failure(monkeypatch):
     monkeypatch.setattr(cp,'load_yahoo_ohlcv_many',yahoo)
     monkeypatch.setattr(cp,'load_vnstock_ohlcv_many',vn)
     result=cp.fetch_sources()
-    assert set(result)==set(cp.SOURCES)
+    assert set(result)==set(cp.SOURCES) | {'DBC'}
     assert isinstance(result['E1VFVN30'],RuntimeError)
     assert calls[0][2]=={'period':'10y','timeframe':'D1'}
-    assert 'GC=F' in calls[0][1] and 'BTC-USD' in calls[0][1]
+    assert {'GC=F', 'BTC-USD', 'DBC'} <= set(calls[0][1])
     assert calls[1][2]=={'period':'10y','timeframe':'D1'}
 
 

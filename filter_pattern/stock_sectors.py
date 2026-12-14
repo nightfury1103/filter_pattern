@@ -55,12 +55,34 @@ def sector_return_totals(universe, downloaded: dict, payload: dict) -> dict:
     return totals
 
 
-def _positive_close(value) -> float | None:
-    """Return finite positive float close, rejecting booleans and non-numeric values."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def daily_closes(history: object) -> dict[str, float]:
+    closes = {}
+    if not isinstance(history, list):
+        return closes
+    for bar in history:
+        if not isinstance(bar, dict):
+            continue
+        date, value = bar.get("date"), bar.get("close")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            close = float(value)
+        except OverflowError:
+            continue
+        if isinstance(date, str) and date and isfinite(close) and close > 0:
+            closes[date] = close
+    return closes
+
+
+def close_rrg_point(date: str, relative: list[float], ratios: list[float]) -> dict | None:
+    if len(relative) < 10:
         return None
-    numeric = float(value)
-    return numeric if isfinite(numeric) and numeric > 0 else None
+    ratio = 100 * relative[-1] / (sum(relative[-10:]) / 10)
+    ratios.append(ratio)
+    if len(ratios) < 5:
+        return None
+    momentum = 100 * ratio / (sum(ratios[-5:]) / 5)
+    return {"date": date, "x": ratio, "y": momentum}
 
 
 def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
@@ -83,16 +105,7 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
             continue
         asset = assets.get(ticker)
         history = (asset.get("close_history") or asset.get("history")) if isinstance(asset, dict) else None
-        if not isinstance(history, list):
-            continue
-        closes = {}
-        for bar in history:
-            if not isinstance(bar, dict):
-                continue
-            date = bar.get("date")
-            close = _positive_close(bar.get("close"))
-            if isinstance(date, str) and date and close is not None:
-                closes[date] = close
+        closes = daily_closes(history)
         dates = sorted(closes)
         if len(dates) < 2:
             continue
@@ -133,12 +146,8 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
                     ratios.clear()
                     continue
                 relative.append(next_relative)
-                if len(relative) >= 10:
-                    ratio = 100 * relative[-1] / (sum(relative[-10:]) / 10)
-                    ratios.append(ratio)
-                    if len(ratios) >= 5:
-                        momentum = 100 * ratio / (sum(ratios[-5:]) / 5)
-                        points.append({"date": current, "x": ratio, "y": momentum})
+                if point := close_rrg_point(current, relative, ratios):
+                    points.append(point)
             if points:
                 latest = points[-1]
                 rows.append({
