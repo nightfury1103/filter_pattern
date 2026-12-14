@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from filter_pattern import report, rrg_dashboard
+from filter_pattern import compass_publish, report, rrg_dashboard
 from filter_pattern.models import Candle
 from filter_pattern.report import result_payload, write_combined_outputs
 from filter_pattern.stock_sectors import sector_return_totals, sector_rrg
@@ -157,6 +157,69 @@ def test_combined_d1_renders_sector_filter_and_clickable_rrg(tmp_path):
     assert 'data-move="' in html
     for hook in ("function syncSectorRrg", "is-chart-dimmed", "is-selected", "sectorFilter.value === action ? 'all' : action"):
         assert hook in html
+
+
+def test_combined_d1_plots_all_sectors_when_benchmark_has_only_recent_closes(tmp_path):
+    dates = _sessions()
+    members_by_market = {
+        "Vietnam stock": {"FPT": "Công nghệ Thông tin", "VCB": "Tài chính", "GMD": "Công nghiệp"},
+        "US stock": {"AAPL": "Information Technology", "JPM": "Financials"},
+    }
+    benchmark_tickers = {"Vietnam stock": "E1VFVN30", "US stock": "US500"}
+    rows = []
+    universe = []
+    downloaded = {}
+    benchmark_candles = {}
+    for market, members in members_by_market.items():
+        ticker = benchmark_tickers[market]
+        benchmark_candles[ticker] = [Candle(when, 100, 100, 100, 100, 1) for when in dates]
+        rows.append(_row(ticker, market, next(iter(members.values()))))
+        universe.append(UniverseSymbol(ticker, market, ticker, ticker))
+        downloaded[ticker] = benchmark_candles[ticker]
+        for index, (symbol, name) in enumerate(members.items(), start=1):
+            rows.append(_row(symbol, market, name))
+            universe.append(UniverseSymbol(symbol, market, symbol, symbol))
+            downloaded[symbol] = [
+                Candle(when, 100, 100, 100, 100 + index * day**2 / 10, 1)
+                for day, when in enumerate(dates)
+            ]
+    rows.append(_row("NO_DATA", "US stock", "Materials"))
+    universe.append(UniverseSymbol("NO_DATA", "US stock", "NO_DATA", "NO_DATA"))
+    payload = result_payload(rows, [], {"timeframe": "D1"})
+    totals = sector_return_totals(universe, downloaded, payload)
+    for market, ticker in benchmark_tickers.items():
+        first_sector = next(iter(members_by_market[market].values()))
+        assert totals[market][first_sector][_return_keys(dates)[0]][1] == 1
+        totals[market][ticker] = totals[market][first_sector]  # A polluted upstream shard.
+    payload["sector_returns"] = totals
+
+    compass = compass_publish.build_payload(benchmark_candles, dates[-1].date(), "2026-01-30T00:00:00Z")
+    assert all(compass["assets"][ticker]["history"] == [] for ticker in benchmark_candles)
+    source = tmp_path / "shard.json"
+    benchmark = tmp_path / "compass.json"
+    html_file = tmp_path / "d1" / "index.html"
+    results_file = html_file.with_name("results.json")
+    source.write_text(json.dumps(payload))
+    benchmark.write_text(json.dumps(compass))
+
+    write_combined_outputs([source], html_file, results_file, sector_benchmarks_path=benchmark)
+
+    html = html_file.read_text()
+    charts = json.loads(results_file.read_text())["sector_rrg"]
+    assert re.search(r'<select id="sectorFilter"[^>]*><option value="all">All sectors</option>', html)
+    assert "const sector = sectorFilter?.value || 'all';" in html
+    assert re.search(r"function syncSectorRrg[^\n]+\s+resetSectorSelectionState\(\);", html)
+    assert "seriesEl.classList.remove('is-selected', 'is-dimmed');" in html
+    for market, members in members_by_market.items():
+        expected_names = set(members.values())
+        assert {row["sector"] for row in charts[market]["sectors"]} == expected_names
+        chart = re.search(rf'<div class="rrg-chart-shell sector-rrg" data-sector-market="{market}">.*?</svg>', html, re.S).group()
+        assert chart.count('class="rrg-dot sector-point"') == len(expected_names)
+        assert chart.count('class="rrg-tail sector-tail-polyline"') == len(expected_names)
+        assert set(re.findall(r'<g class="sector-series"[^>]* data-sector="([^"]+)"', chart)) == expected_names
+        assert set(re.findall(r'class="rrg-label sector-point-label"[^>]*>([^<]+)', chart)) == expected_names
+        assert benchmark_tickers[market] not in re.findall(r'data-sector="([^"]+)"', chart)
+        assert not re.search(r'\b(?:hidden|is-dimmed|is-chart-dimmed)\b', chart)
 
 
 def test_sector_rrg_skips_non_numeric_and_nan_closes_without_raising():

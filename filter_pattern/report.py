@@ -343,7 +343,7 @@ def combined_result_payload(
             try:
                 compass = json.loads(benchmark_path.read_text(encoding="utf-8"))
                 charts = sector_rrg(totals, compass)
-            except (OSError, UnicodeDecodeError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError, OverflowError):
                 charts = {}
             if charts:
                 payload["sector_rrg"] = charts
@@ -1683,6 +1683,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     const marketFilter = document.getElementById('marketFilter');
     const sectorFilter = document.getElementById('sectorFilter');
     const sectorCharts = document.querySelectorAll('[data-sector-market]');
+    const rrgOverview = document.querySelector('.rrg-overview');
     const sectorActions = document.querySelectorAll('[data-sector-action]');
     const sectorStatusCard = document.getElementById('sectorStatusCard');
     const sectorSeriesByKey = new Map();
@@ -1758,6 +1759,9 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     }}, true);
 
     function updateRrgOverview(market) {{
+      if (rrgOverview) {{
+        rrgOverview.hidden = Array.from(sectorCharts).some(chart => chart.dataset.sectorMarket === market);
+      }}
       const shells = Array.from(document.querySelectorAll('[data-rrg-market]'));
       if (!shells.length) {{
         return;

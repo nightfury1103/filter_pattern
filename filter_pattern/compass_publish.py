@@ -5,6 +5,7 @@ import argparse
 from datetime import date, datetime, timezone
 from html import escape
 import json
+from math import isfinite
 from pathlib import Path
 
 from .compass import WARMUP
@@ -14,6 +15,7 @@ from .compass_rotation_stable import MODELS, PROTOCOL, series
 from .compass_review_page import PAGE
 from .models import Candle
 from .providers import load_vnstock_ohlcv_many, load_yahoo_ohlcv_many
+from .stock_sectors import BENCHMARKS
 
 # No broker-label substitution is hidden: the displayed gold name is a proxy.
 SOURCES = {
@@ -25,6 +27,7 @@ SOURCES = {
     'SPY': ('SPY', 'SPY ETF · Yahoo', False),
     'E1VFVN30': ('E1VFVN30', 'E1VFVN30 · Vietcap/DNSE · nghìn VND', False),
 }
+SECTOR_BENCHMARK_TICKERS = {ticker for ticker, _ in BENCHMARKS.values()}
 
 
 def fetch_sources() -> dict[str, list[Candle] | Exception]:
@@ -66,6 +69,13 @@ def build_payload(downloaded: dict, before: date, generated_at: str) -> dict:
                 raise cs
             if not cs:
                 raise ValueError('No candles returned')
+            # The sector RRG needs recent closes even when the research model's
+            # warmup or full-history continuity checks reject this asset.
+            if symbol in SECTOR_BENCHMARK_TICKERS:
+                a['close_history'] = [
+                    {'date': candle.datetime.date().isoformat(), 'close': candle.close}
+                    for candle in cs if isfinite(candle.close) and candle.close > 0
+                ]
             # Match scanner freshness: retain the newest returned D1 candle.
             # Do not synthesize an OHLC bar from an unrelated live quote.
             a['quality'] = validate_source(cs)

@@ -32,6 +32,9 @@ def sector_return_totals(universe, downloaded: dict, payload: dict) -> dict:
     }
     totals = {}
     for item in universe:
+        benchmark = BENCHMARKS.get(item.market)
+        if benchmark is None or item.symbol.upper() == benchmark[0]:
+            continue
         sector = sectors.get((item.market, item.symbol))
         candles = downloaded.get(item.yahoo_symbol)
         if not sector or not isinstance(candles, list):
@@ -79,7 +82,7 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
         if not batches:
             continue
         asset = assets.get(ticker)
-        history = asset.get("history") if isinstance(asset, dict) else None
+        history = (asset.get("close_history") or asset.get("history")) if isinstance(asset, dict) else None
         if not isinstance(history, list):
             continue
         closes = {}
@@ -96,7 +99,7 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
         sectors = defaultdict(list)
         for batch in batches:
             for sector, sessions in batch.items():
-                if isinstance(sessions, dict):
+                if sector not in (ticker, label, UNCLASSIFIED) and isinstance(sessions, dict):
                     sectors[sector].append(sessions)
         rows = []
         for sector, sessions in sorted(sectors.items()):
