@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "fetched_at": "2026-12-18T13:17:08.348953+00:00",
+  "fetched_at": "2026-12-18T15:17:12.409655+00:00",
   "source": "stockcharts.com",
   "symbols": {
     "$GOLD": {
@@ -719,13 +719,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:05",
+          "end": "2026-12-18 10:17:10",
           "$ONE": 1.0,
           "rrgdata": {
             "$GOLD": {
-              "price": 3654.17,
-              "jdkratio": 99.0,
-              "jdkmom": 101.11
+              "price": 3631.59,
+              "jdkratio": 98.96,
+              "jdkmom": 101.07
             }
           }
         }
@@ -1447,13 +1447,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:05",
+          "end": "2026-12-18 10:17:10",
           "$ONE": 1.0,
           "rrgdata": {
             "DBC": {
-              "price": 29.19,
-              "jdkratio": 97.74,
-              "jdkmom": 100.49
+              "price": 29.16,
+              "jdkratio": 97.79,
+              "jdkmom": 100.3
             }
           }
         }
@@ -2175,13 +2175,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:06",
+          "end": "2026-12-18 10:17:11",
           "$ONE": 1.0,
           "rrgdata": {
             "$BTCUSD": {
-              "price": 43997.0321,
-              "jdkratio": 80.06,
-              "jdkmom": 99.08
+              "price": 44975.1522,
+              "jdkratio": 80.18,
+              "jdkmom": 99.21
             }
           }
         }
@@ -2903,13 +2903,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:06",
+          "end": "2026-12-18 10:17:11",
           "$ONE": 1.0,
           "rrgdata": {
             "$ETHUSD": {
-              "price": 1426.9425,
-              "jdkratio": 85.25,
-              "jdkmom": 101.75
+              "price": 1468.8399,
+              "jdkratio": 85.43,
+              "jdkmom": 101.94
             }
           }
         }
@@ -3631,13 +3631,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:07",
+          "end": "2026-12-18 10:17:11",
           "$ONE": 1.0,
           "rrgdata": {
             "$USD": {
-              "price": 106.1376,
-              "jdkratio": 101.18,
-              "jdkmom": 99.95
+              "price": 106.3668,
+              "jdkratio": 101.19,
+              "jdkmom": 99.96
             }
           }
         }
@@ -4359,13 +4359,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:07",
+          "end": "2026-12-18 10:17:11",
           "$ONE": 1.0,
           "rrgdata": {
             "$SPX": {
-              "price": 7196.6,
-              "jdkratio": 97.79,
-              "jdkmom": 99.41
+              "price": 7224.32,
+              "jdkratio": 97.75,
+              "jdkmom": 99.42
             }
           }
         }
@@ -4395,7 +4395,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 765.61,
+              "price": 763.1225,
               "jdkratio": 100.06,
               "jdkmom": 100.43
             }
@@ -4407,7 +4407,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 764.2,
+              "price": 761.7171,
               "jdkratio": 100.2,
               "jdkmom": 100.49
             }
@@ -4419,7 +4419,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 762.63,
+              "price": 760.1522,
               "jdkratio": 100.35,
               "jdkmom": 100.54
             }
@@ -4431,7 +4431,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 763.99,
+              "price": 761.5078,
               "jdkratio": 100.41,
               "jdkmom": 100.48
             }
@@ -4443,7 +4443,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 769.64,
+              "price": 767.1394,
               "jdkratio": 100.47,
               "jdkmom": 100.43
             }
@@ -4455,7 +4455,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 774.83,
+              "price": 772.3125,
               "jdkratio": 100.44,
               "jdkmom": 100.3
             }
@@ -4467,7 +4467,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 779.09,
+              "price": 776.5587,
               "jdkratio": 100.44,
               "jdkmom": 100.21
             }
@@ -4479,7 +4479,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 777.22,
+              "price": 774.6948,
               "jdkratio": 100.51,
               "jdkmom": 100.19
             }
@@ -4491,7 +4491,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 773.93,
+              "price": 771.4155,
               "jdkratio": 100.55,
               "jdkmom": 100.17
             }
@@ -4503,7 +4503,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 778.57,
+              "price": 776.0404,
               "jdkratio": 100.6,
               "jdkmom": 100.16
             }
@@ -4515,7 +4515,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 778.1,
+              "price": 775.5719,
               "jdkratio": 100.72,
               "jdkmom": 100.22
             }
@@ -4527,7 +4527,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 778.01,
+              "price": 775.4822,
               "jdkratio": 100.84,
               "jdkmom": 100.29
             }
@@ -4539,7 +4539,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 769.6,
+              "price": 767.0995,
               "jdkratio": 100.89,
               "jdkmom": 100.28
             }
@@ -4551,7 +4551,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 771.79,
+              "price": 769.2824,
               "jdkratio": 100.96,
               "jdkmom": 100.29
             }
@@ -4563,7 +4563,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 763.25,
+              "price": 760.7702,
               "jdkratio": 100.91,
               "jdkmom": 100.19
             }
@@ -4575,7 +4575,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 766.48,
+              "price": 763.9897,
               "jdkratio": 100.81,
               "jdkmom": 100.05
             }
@@ -4587,7 +4587,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 769.05,
+              "price": 766.5513,
               "jdkratio": 100.66,
               "jdkmom": 99.88
             }
@@ -4599,7 +4599,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 773.09,
+              "price": 770.5782,
               "jdkratio": 100.55,
               "jdkmom": 99.78
             }
@@ -4611,7 +4611,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 763.96,
+              "price": 761.4779,
               "jdkratio": 100.38,
               "jdkmom": 99.64
             }
@@ -4623,7 +4623,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 759.97,
+              "price": 757.5008,
               "jdkratio": 100.15,
               "jdkmom": 99.47
             }
@@ -4635,7 +4635,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 765.37,
+              "price": 762.8833,
               "jdkratio": 99.96,
               "jdkmom": 99.38
             }
@@ -4647,7 +4647,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 769.66,
+              "price": 767.1593,
               "jdkratio": 99.79,
               "jdkmom": 99.33
             }
@@ -4659,7 +4659,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 772.31,
+              "price": 769.8007,
               "jdkratio": 99.73,
               "jdkmom": 99.41
             }
@@ -4671,7 +4671,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 769.36,
+              "price": 766.8603,
               "jdkratio": 99.67,
               "jdkmom": 99.48
             }
@@ -4683,7 +4683,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 755.72,
+              "price": 753.2646,
               "jdkratio": 99.59,
               "jdkmom": 99.54
             }
@@ -4695,7 +4695,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 752.1,
+              "price": 749.6564,
               "jdkratio": 99.5,
               "jdkmom": 99.58
             }
@@ -4707,7 +4707,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 754.35,
+              "price": 751.8991,
               "jdkratio": 99.39,
               "jdkmom": 99.59
             }
@@ -4719,7 +4719,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 766.81,
+              "price": 764.3186,
               "jdkratio": 99.31,
               "jdkmom": 99.63
             }
@@ -4731,7 +4731,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 733.0,
+              "price": 730.6184,
               "jdkratio": 99.06,
               "jdkmom": 99.5
             }
@@ -4743,7 +4743,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 735.29,
+              "price": 732.901,
               "jdkratio": 98.89,
               "jdkmom": 99.45
             }
@@ -4755,7 +4755,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 752.69,
+              "price": 750.2445,
               "jdkratio": 98.78,
               "jdkmom": 99.45
             }
@@ -4767,7 +4767,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 749.92,
+              "price": 747.4835,
               "jdkratio": 98.58,
               "jdkmom": 99.38
             }
@@ -4779,7 +4779,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 759.81,
+              "price": 757.3413,
               "jdkratio": 98.43,
               "jdkmom": 99.37
             }
@@ -4791,7 +4791,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 757.12,
+              "price": 754.6601,
               "jdkratio": 98.3,
               "jdkmom": 99.38
             }
@@ -4803,7 +4803,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 754.37,
+              "price": 751.919,
               "jdkratio": 98.35,
               "jdkmom": 99.56
             }
@@ -4815,7 +4815,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 739.95,
+              "price": 737.5459,
               "jdkratio": 98.34,
               "jdkmom": 99.66
             }
@@ -4827,7 +4827,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 732.44,
+              "price": 730.0603,
               "jdkratio": 98.25,
               "jdkmom": 99.69
             }
@@ -4839,7 +4839,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 730.2,
+              "price": 727.8275,
               "jdkratio": 97.97,
               "jdkmom": 99.53
             }
@@ -4851,7 +4851,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 715.87,
+              "price": 713.5441,
               "jdkratio": 98.0,
               "jdkmom": 99.66
             }
@@ -4863,7 +4863,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 689.81,
+              "price": 687.5688,
               "jdkratio": 97.78,
               "jdkmom": 99.55
             }
@@ -4875,7 +4875,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 722.29,
+              "price": 719.9432,
               "jdkratio": 97.62,
               "jdkmom": 99.49
             }
@@ -4887,7 +4887,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 718.78,
+              "price": 716.4446,
               "jdkratio": 97.46,
               "jdkmom": 99.44
             }
@@ -4899,7 +4899,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 716.7,
+              "price": 714.3714,
               "jdkratio": 97.11,
               "jdkmom": 99.22
             }
@@ -4911,7 +4911,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 728.32,
+              "price": 725.9536,
               "jdkratio": 96.92,
               "jdkmom": 99.18
             }
@@ -4923,7 +4923,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 732.92,
+              "price": 730.5387,
               "jdkratio": 96.76,
               "jdkmom": 99.2
             }
@@ -4935,7 +4935,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 739.05,
+              "price": 736.6488,
               "jdkratio": 96.87,
               "jdkmom": 99.47
             }
@@ -4947,7 +4947,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 738.86,
+              "price": 736.4594,
               "jdkratio": 97.08,
               "jdkmom": 99.79
             }
@@ -4959,7 +4959,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 739.18,
+              "price": 736.7784,
               "jdkratio": 97.35,
               "jdkmom": 100.14
             }
@@ -4971,7 +4971,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 728.08,
+              "price": 725.7144,
               "jdkratio": 97.67,
               "jdkmom": 100.48
             }
@@ -4983,7 +4983,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 721.14,
+              "price": 718.797,
               "jdkratio": 98.27,
               "jdkmom": 101.02
             }
@@ -4995,7 +4995,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 724.36,
+              "price": 722.0065,
               "jdkratio": 98.48,
               "jdkmom": 101.12
             }
@@ -5007,7 +5007,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 724.75,
+              "price": 722.3952,
               "jdkratio": 98.76,
               "jdkmom": 101.21
             }
@@ -5019,7 +5019,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 703.5,
+              "price": 701.2143,
               "jdkratio": 98.89,
               "jdkmom": 101.12
             }
@@ -5031,7 +5031,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 705.29,
+              "price": 702.9985,
               "jdkratio": 98.86,
               "jdkmom": 100.85
             }
@@ -5043,7 +5043,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 697.43,
+              "price": 695.164,
               "jdkratio": 98.64,
               "jdkmom": 100.42
             }
@@ -5055,7 +5055,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 688.57,
+              "price": 686.3328,
               "jdkratio": 98.23,
               "jdkmom": 99.88
             }
@@ -5067,7 +5067,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 696.15,
+              "price": 693.8882,
               "jdkratio": 97.91,
               "jdkmom": 99.49
             }
@@ -5079,7 +5079,7 @@
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 719.14,
+              "price": 716.8035,
               "jdkratio": 97.84,
               "jdkmom": 99.41
             }
@@ -5087,13 +5087,13 @@
         },
         {
           "start": "2026-12-18 00:00:00",
-          "end": "2026-12-18 08:17:08",
+          "end": "2026-12-18 10:17:12",
           "$ONE": 1.0,
           "rrgdata": {
             "SPY": {
-              "price": 719.14,
-              "jdkratio": 97.84,
-              "jdkmom": 99.41
+              "price": 719.05,
+              "jdkratio": 97.8,
+              "jdkmom": 99.42
             }
           }
         }
