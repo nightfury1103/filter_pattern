@@ -22,6 +22,12 @@ INDUSTRIES = {
     "real estate", "technology", "telecommunications", "communication services",
     "materials", "utilities", "basic materials",
 }
+NON_INDUSTRY_HEADER = re.compile(
+    r"\b(?:contract specifications|margin requirements|trading conditions|trading hours|"
+    r"trading sessions|faqs?|frequently asked questions|notes|additional information)\b",
+    re.IGNORECASE,
+)
+STOCK_ENTRY = re.compile(r"([A-Z0-9.\-]+)\s*:\s*(.+)")
 LOGGER = logging.getLogger(__name__)
 
 
@@ -36,43 +42,74 @@ def _validate(stocks: list[dict]) -> None:
         raise ValueError("Invalid Exness stock list size or duplicate symbols")
 
 
+def _stock_entry(text: str, industry: str) -> dict | None:
+    match = STOCK_ENTRY.fullmatch(" ".join(text.split()))
+    if match:
+        return {"symbol": match[1], "name": match[2], "industry": industry}
+    return None
+
+
 def parse_exness_stocks(body: str) -> list[dict]:
     soup = BeautifulSoup(body, "html.parser")
     active = False
     industry = ""
     section_level = None
     stocks = []
+    for icon in soup.select(".accordion-header .icon"):
+        icon.decompose()
     for br in soup.find_all("br"):
         br.replace_with("\n")
+
     block_tags = ["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "div", "td"]
     for block in soup.find_all(block_tags):
-        # A nested list can carry its industry label on the parent li.
+        if "accordion-header" in block.get("class", []):
+            # Each panel has its own industry. Read only its stock list so
+            # subsequent prose and non-industry panels cannot inherit it.
+            industry = ""
+            heading = " ".join(block.get_text(" ", strip=True).split()).rstrip(" +:")
+            if not active or not heading or NON_INDUSTRY_HEADER.search(heading):
+                continue
+            content = block.find_next_sibling()
+            if content is None or "accordion-content" not in content.get("class", []):
+                continue
+            for item in content.find_all("li"):
+                if not item.find("li") and (stock := _stock_entry(item.get_text(" ", strip=True), heading)):
+                    stocks.append(stock)
+            continue
+        if (
+            block.find_parent(class_="accordion-header")
+            or "accordion-content" in block.get("class", [])
+            or block.find_parent(class_="accordion-content")
+        ):
+            continue
+
+        # Also support articles with plain headings and lists.
         text = "".join(part for part in block.strings if part.find_parent(block_tags) is block)
         for line in text.splitlines():
             line = " ".join(line.split())
-            if line.lower().rstrip(":") == "stocks by industry":
+            heading = line.rstrip(" +:")
+            if heading.casefold() == "stocks by industry":
                 active = True
                 section_level = int(block.name[1]) if block.name.startswith("h") else None
                 continue
             if not active or not line:
                 continue
-            heading = line.rstrip(":")
-            if heading.lower() in INDUSTRIES:
+            if heading.casefold() in INDUSTRIES:
                 industry = heading
                 continue
             if block.name.startswith("h"):
                 level = int(block.name[1])
-                if section_level is not None and level > section_level:
+                if section_level is not None and level > section_level and not NON_INDUSTRY_HEADER.search(heading):
                     industry = heading
                 else:
                     active = False
+                    industry = ""
                 continue
             if block.name == "p" and block.find(["strong", "b"]) and heading == block.get_text(strip=True) and ":" not in line:
                 industry = ""
                 continue
-            match = re.fullmatch(r"([A-Z0-9.\-]+)\s*:\s*(.+)", line)
-            if industry and match:
-                stocks.append({"symbol": match[1], "name": match[2], "industry": industry})
+            if industry and (stock := _stock_entry(line, industry)):
+                stocks.append(stock)
     _validate(stocks)
     return stocks
 
