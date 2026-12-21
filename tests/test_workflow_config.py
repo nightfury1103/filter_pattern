@@ -185,3 +185,18 @@ def test_pages_deploy_attempts_fit_inside_the_job_timeout() -> None:
     build_minutes = 15
     worst_case = build_minutes + sum(step["timeout-minutes"] for step in attempts) + pauses / 60 + verify_minutes
     assert worst_case <= deploy_job["timeout-minutes"]
+
+
+def test_exness_relay_restored_before_us_stock_shard_scans():
+    jobs = yaml.safe_load(Path(".github/workflows/scanner-pages-v2.yml").read_text())["jobs"]
+    for timeframe in ("D1", "H4"):
+        steps = jobs[f"scan_{timeframe.lower()}_shard"]["steps"]
+        fetch = next(step for step in steps if step["name"] == "Fetch Exness stock relay data")
+        scan = next(step for step in steps if step["name"] == f"Scan {timeframe} shard")
+        assert fetch["continue-on-error"] is True
+        assert fetch["if"] == "matrix.shard.id == 'us-stock'"
+        assert "git show FETCH_HEAD:exness_stocks.json" in fetch["run"]
+        assert "EXNESS_STOCKS_CACHE=" in fetch["run"]
+        assert steps.index(fetch) < steps.index(scan)
+    build = next(step for step in jobs["deploy"]["steps"] if step["name"] == "Build combined D1 report")
+    assert "--exness-debug public/debug/exness_stocks.json" in build["run"]

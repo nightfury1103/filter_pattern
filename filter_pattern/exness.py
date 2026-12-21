@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .universe import UniverseSymbol
+from .exness_catalog import catalog_symbols, load_exness_stocks
 
 
 EXNESS_COMMODITIES = {
@@ -214,25 +215,21 @@ EXNESS_US_STOCKS = {
 }
 
 
-def filter_exness_supported(items: list[UniverseSymbol]) -> list[UniverseSymbol]:
-    return [item for item in items if _is_supported(item)]
+def filter_exness_supported(items: list[UniverseSymbol], stock_symbols: set[str] | None = None) -> list[UniverseSymbol]:
+    if stock_symbols is None and any(item.market == "US stock" for item in items):
+        stock_symbols = catalog_symbols(load_exness_stocks())
+    return [item for item in items if is_exness_supported_symbol(item.symbol, item.market, stock_symbols)]
 
 
 def is_exness_supported(item: UniverseSymbol) -> bool:
-    return _is_supported(item)
+    return is_exness_supported_symbol(item.symbol, item.market)
 
 
-def is_exness_supported_symbol(symbol: str, market: str) -> bool:
-    return _is_supported_symbol(symbol, market)
-
-
-def _is_supported(item: UniverseSymbol) -> bool:
-    return _is_supported_symbol(item.symbol, item.market)
-
-
-def _is_supported_symbol(symbol: str, market: str) -> bool:
+def is_exness_supported_symbol(symbol: str, market: str, stock_symbols: set[str] | None = None) -> bool:
     if market == "US stock":
-        return symbol in EXNESS_US_STOCKS
+        if stock_symbols is None:
+            stock_symbols = catalog_symbols(load_exness_stocks())
+        return symbol in stock_symbols
     if market == "Forex":
         return symbol in EXNESS_FOREX
     if market == "Index":

@@ -500,7 +500,7 @@ def test_vn_symbol_sector_map_uses_top_level_icb() -> None:
     assert sector_map["VCB"]["exchange"] == "HSX"
 
 
-def test_usstock_rrg_selections_are_limited_to_exness_supported_symbols() -> None:
+def test_usstock_rrg_selections_are_limited_to_exness_supported_symbols(monkeypatch) -> None:
     supported = RRGSelection(
         symbol="AAPL",
         sector="Information Technology",
@@ -522,6 +522,7 @@ def test_usstock_rrg_selections_are_limited_to_exness_supported_symbols() -> Non
         rrg_series=[],
     )
 
+    monkeypatch.setattr(rrg_dashboard, "load_exness_stocks", lambda: {"stocks": [{"symbol": "AAPL"}]})
     filtered = rrg_dashboard._filter_exness_supported_us_stocks([unsupported, supported])
 
     assert [item.symbol for item in filtered] == ["AAPL"]
@@ -714,3 +715,16 @@ def test_rrg_proof_writes_fast_preview_image(tmp_path) -> None:
     assert rrg_path.exists()
     assert preview_path.exists()
     assert preview_path.stat().st_size < rrg_path.stat().st_size
+
+
+def test_exness_sector_members_include_non_sp500_catalogue_stocks():
+    constituents = [{"Symbol": "AAPL", "GICS Sector": "Information Technology"}]
+    catalogue = {"stocks": [
+        {"symbol": "AAPL", "industry": "Technology"},
+        {"symbol": "ANT", "industry": "Technology"},
+        {"symbol": "BRK.B", "industry": "Finance"},
+    ]}
+    assert rrg_dashboard._exness_sector_members(constituents, catalogue) == constituents + [
+        {"Symbol": "ANT", "GICS Sector": "Information Technology"},
+        {"Symbol": "BRK.B", "GICS Sector": "Financials"},
+    ]

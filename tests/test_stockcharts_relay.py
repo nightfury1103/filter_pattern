@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
@@ -136,3 +137,17 @@ def test_fetch_script_writes_raw_schema_and_reports_success(tmp_path, stockchart
         "errors": {symbol: "HTTP 403" for symbol in SYMBOLS - symbols.keys()},
     }
     assert get.call_count == (19 if has_success else 21)
+
+
+def test_relay_fetches_both_catalogues_independently():
+    script = Path("scripts/stockcharts_relay.sh").read_text()
+    assert "git archive refs/remotes/origin/main scripts/fetch_stockcharts_rrg.py scripts/fetch_exness_stocks.py" in script
+    stockcharts = script.index('if "$python" "$temp_dir/scripts/fetch_stockcharts_rrg.py"')
+    exness = script.index('if "$python" "$temp_dir/scripts/fetch_exness_stocks.py"')
+    assert "exit" not in script[stockcharts:exness]
+    assert script.index("if (( fetched == 0 ))") > exness
+    assert 'git add -- "$snapshot"' in script
+    assert 'git add -- "$exness_snapshot"' in script
+    assert 'git push origin "refs/heads/$branch:refs/heads/$branch"' in script
+    assert "flock -n" in script
+    assert "--force" not in script

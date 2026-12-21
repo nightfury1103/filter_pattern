@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 import filter_pattern.scanner as scanner
 from filter_pattern.models import Candle, ScanResult, SymbolSpec, VCPConfig, VCPEvidence
 from filter_pattern.scanner import (
@@ -18,6 +20,14 @@ from filter_pattern.scanner import (
 )
 from filter_pattern.universe import UniverseSymbol
 from tests.test_detector import make_flat_series, make_series
+
+
+@pytest.fixture(autouse=True)
+def offline_exness_catalog(monkeypatch):
+    from filter_pattern.exness import EXNESS_US_STOCKS
+    monkeypatch.setattr(scanner, "load_exness_stocks", lambda: {
+        "source": "fallback", "stocks": [{"symbol": symbol} for symbol in sorted(EXNESS_US_STOCKS)],
+    })
 
 
 def test_scan_records_missing_symbol_csv_as_rejected_data_error(tmp_path: Path) -> None:
@@ -779,6 +789,8 @@ def test_scan_market_applies_exness_broker_filter(tmp_path: Path, monkeypatch) -
 
     monkeypatch.setattr("filter_pattern.scanner.load_yahoo_ohlcv_many", fake_loader)
 
+    monkeypatch.setattr(scanner, "load_exness_stocks", lambda: {"source": "live", "stocks": [{"symbol": "AAPL"}]})
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *args: None)
     results_path = scan_market(tmp_path / "reports/latest", limit=8, broker_filter="exness")
     payload = json.loads(results_path.read_text())
 
@@ -951,3 +963,31 @@ def test_shard_universe_splits_symbols_round_robin() -> None:
         ["SYM1", "SYM4"],
         ["SYM2", "SYM5"],
     ]
+
+
+def test_exness_dynamic_scan_skips_unpriceable_stocks_and_publishes_diagnostics(tmp_path, monkeypatch):
+    from filter_pattern.report import write_combined_outputs
+
+    catalogue = {
+        "source": "relay", "article_updated_at": "2026-12-21T00:00:00Z",
+        "fetched_at": "2026-12-21T01:00:00Z",
+        "stocks": [{"symbol": symbol} for symbol in ["AAPL", "ANT", "BRK.B", "SPCX"]],
+    }
+    monkeypatch.setattr(scanner, "load_exness_stocks", lambda: catalogue)
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *args: None)
+    seen = []
+    def download(symbols, **kwargs):
+        seen.extend(symbols)
+        return {"AAPL": make_series([20, 12, 6], current_close=96, late_volume=80_000), "BRK-B": [], "ANT": ValueError("no data")}
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", download)
+    results = scan_all_market(tmp_path / "shard", universe_name="broad", broker_filter="exness", markets="US stock")
+    payload = json.loads(results.read_text())
+    assert set(seen) == {"AAPL", "ANT", "BRK-B", "SPCX"}
+    assert payload["exness_stocks"]["skipped_missing_data"] == ["ANT", "BRK.B", "SPCX"]
+    assert "DIS" in payload["exness_stocks"]["removed"]
+    assert "BRK.B" in payload["exness_stocks"]["added"]
+    assert all(row["evidence"]["status"] == "data_error" for row in payload["rejected"] if row["symbol"] in {"ANT", "BRK.B", "SPCX"})
+    debug = tmp_path / "public/debug/exness_stocks.json"
+    html, _ = write_combined_outputs([results], tmp_path / "public/d1/index.html", exness_debug_path=debug)
+    assert json.loads(debug.read_text()) == payload["exness_stocks"]
+    assert "Exness stock list: 4 symbols (updated 2026-12-21, source relay)" in html.read_text()

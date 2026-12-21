@@ -297,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     combine_parser.add_argument(
         "--stockcharts-debug", help="refresh the D1 Market RRG Overview and write StockCharts diagnostics to this JSON path",
     )
+    combine_parser.add_argument("--exness-debug", help="write Exness stock list diagnostics to this JSON path")
     combine_parser.add_argument("--stockcharts-relay", help="optional StockCharts relay JSON for the D1 Market RRG Overview")
 
     state_parser = subparsers.add_parser(
@@ -498,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
                 options["sector_benchmarks_path"] = args.sector_benchmarks
             if args.stockcharts_debug:
                 options["stockcharts_debug_path"] = args.stockcharts_debug
+            if args.exness_debug:
+                options["exness_debug_path"] = args.exness_debug
             if args.stockcharts_relay:
                 options["stockcharts_relay_path"] = args.stockcharts_relay
             output_path, results_path = write_combined_outputs(

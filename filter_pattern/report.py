@@ -12,7 +12,7 @@ from os.path import relpath
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from .exness import is_exness_supported_symbol
+from .exness import EXNESS_US_STOCKS, is_exness_supported_symbol
 from .compass_navigation import compass_panel
 from .stock_sectors import BENCHMARKS, UNCLASSIFIED, sector_rrg
 
@@ -116,6 +116,7 @@ def write_combined_outputs(
     sector_benchmarks_path: str | Path | None = None,
     stockcharts_debug_path: str | Path | None = None,
     stockcharts_relay_path: str | Path | None = None,
+    exness_debug_path: str | Path | None = None,
 ) -> tuple[Path, Path | None]:
     html_output = Path(html_output_path)
     payload = combined_result_payload(results_paths, sector_benchmarks_path)
@@ -141,6 +142,10 @@ def write_combined_outputs(
             debug_output = Path(stockcharts_debug_path)
             debug_output.parent.mkdir(parents=True, exist_ok=True)
             debug_output.write_text(json.dumps({"requests": diagnostics, "relay": relay}, indent=2), encoding="utf-8")
+    if exness_debug_path is not None and "exness_stocks" in payload:
+        debug_output = Path(exness_debug_path)
+        debug_output.parent.mkdir(parents=True, exist_ok=True)
+        debug_output.write_text(json.dumps(payload["exness_stocks"], indent=2), encoding="utf-8")
     if copy_assets:
         materialize_combined_assets(payload, html_output.parent)
     results_output = None
@@ -455,6 +460,12 @@ def _content_hashed_path(destination: Path, source: Path) -> Path:
 
 def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     output_file = Path(output_path)
+    if catalogue := payload.get("exness_stocks"):
+        symbols = set(catalogue["symbols"])
+        for key in ("candidates", "rejected", "near_matches", "review_setups", "watchlist_dropped"):
+            for row in payload.get(key, []):
+                if row.get("market") == "US stock":
+                    row["exness_supported"] = row.get("symbol") in symbols
     candidates = payload.get("candidates", [])
     near_matches = payload.get("near_matches") or _near_matches(payload.get("rejected", []))
     all_review_setups = payload.get("review_setups") or _review_setups(payload.get("rejected", []))
@@ -543,7 +554,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     <p class="section-note">These setup buckets were evaluated as placeholders. They are shown so setup filtering is visible before exact rules are implemented.</p>
     {not_configured_rows}
 """
-    coverage_rows = _coverage_section(scanned_by_market, data_errors_by_market)
+    coverage_rows = _coverage_section(scanned_by_market, data_errors_by_market, payload.get("exness_stocks") if timeframe == "D1" else None)
     dropped_rows = "\n".join(_dropped_card(item) for item in dropped)
     if dropped_rows:
         dropped_rows = f"""
@@ -2401,6 +2412,12 @@ def _combined_payload(payloads: list[dict], source_paths: list[str | Path]) -> d
     payload["trigger_warnings"] = _trigger_warnings(candidates + payload["near_matches"] + payload["review_setups"])
     payload["watchlist_dropped"] = dropped
     payload["watchlist_changes"] = _watchlist_change_summary(candidates, dropped)
+    catalogues = [item["exness_stocks"] for item in payloads if "exness_stocks" in item]
+    if catalogues:
+        payload["exness_stocks"] = {
+            **catalogues[0],
+            "skipped_missing_data": sorted({symbol for catalogue in catalogues for symbol in catalogue["skipped_missing_data"]}),
+        }
     rrg_reference = _combined_rrg_reference(payloads)
     if rrg_reference is not None:
         payload["rrg_reference"] = rrg_reference
@@ -2738,7 +2755,9 @@ def _is_row_exness_supported(row: dict) -> bool:
     market = str(row.get("market", ""))
     if market not in {"Commodity", "Forex", "Index", "US stock"}:
         return False
-    return is_exness_supported_symbol(str(row.get("symbol", "")), market)
+    if market == "US stock" and "exness_supported" in row:
+        return row["exness_supported"]
+    return is_exness_supported_symbol(str(row.get("symbol", "")), market, EXNESS_US_STOCKS)
 
 
 def _all_setup_labels() -> tuple[str, ...]:
@@ -4530,7 +4549,9 @@ def _rrg_market_status_card(market: str, items: list[dict]) -> str:
     )
 
 
-def _coverage_section(scanned_by_market: dict[str, list[str]], data_errors_by_market: dict[str, int]) -> str:
+def _coverage_section(
+    scanned_by_market: dict[str, list[str]], data_errors_by_market: dict[str, int], exness_stocks: dict | None = None,
+) -> str:
     total = sum(len(symbols) for symbols in scanned_by_market.values())
     markets = []
     for market, symbols in sorted(scanned_by_market.items()):
@@ -4539,9 +4560,17 @@ def _coverage_section(scanned_by_market: dict[str, list[str]], data_errors_by_ma
         data_error_text = ""
         if data_errors:
             data_error_text = f'<div class="data-errors">Data unavailable for {data_errors} symbol(s) from this provider.</div>'
+        catalogue_note = ""
+        if market == "US stock" and exness_stocks:
+            updated = (exness_stocks.get("article_updated_at") or "unknown")[:10]
+            catalogue_note = (
+                f'<p class="section-note">Exness stock list: {exness_stocks["count"]} symbols '
+                f'(updated {escape(updated)}, source {escape(exness_stocks["source"])})</p>'
+            )
         markets.append(
             f"""<div class="coverage-market" data-filterable="true" data-status="coverage" data-timeframe="" data-market="{escape(market)}" data-technique="" data-setup="" data-symbols="{escape(" ".join(symbols) + " " + market)}">
   <h3>{escape(market)} ({len(symbols)})</h3>
+  {catalogue_note}
   <div class="symbols">{symbol_text}</div>
   {data_error_text}
 </div>"""

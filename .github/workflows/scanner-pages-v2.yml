@@ -149,6 +149,17 @@ jobs:
             rm -f "$STATE_FILE"
           fi
 
+      - name: Fetch Exness stock relay data
+        if: matrix.shard.id == 'us-stock'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin refs/heads/data/stockcharts
+          git show FETCH_HEAD:exness_stocks.json > "$RUNNER_TEMP/exness_stocks.json.tmp"
+          mv "$RUNNER_TEMP/exness_stocks.json.tmp" "$RUNNER_TEMP/exness_stocks.json"
+          echo "EXNESS_STOCKS_CACHE=$RUNNER_TEMP/exness_stocks.json" >> "$GITHUB_ENV"
+
       - name: Scan D1 shard
         shell: bash
         run: |
@@ -234,6 +245,17 @@ jobs:
             echo "No previous H4 state is available for ${{ matrix.shard.id }}; treating this as its first run."
             rm -f "$STATE_FILE"
           fi
+
+      - name: Fetch Exness stock relay data
+        if: matrix.shard.id == 'us-stock'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin refs/heads/data/stockcharts
+          git show FETCH_HEAD:exness_stocks.json > "$RUNNER_TEMP/exness_stocks.json.tmp"
+          mv "$RUNNER_TEMP/exness_stocks.json.tmp" "$RUNNER_TEMP/exness_stocks.json"
+          echo "EXNESS_STOCKS_CACHE=$RUNNER_TEMP/exness_stocks.json" >> "$GITHUB_ENV"
 
       - name: Scan H4 shard
         shell: bash
@@ -345,6 +367,7 @@ jobs:
             --results-out public/d1/results.json \
             --sector-benchmarks public/compass/results.json \
             --stockcharts-debug public/debug/stockcharts.json \
+            --exness-debug public/debug/exness_stocks.json \
             --stockcharts-relay "$RUNNER_TEMP/stockcharts_rrg.json" \
             --copy-assets
           rm -rf public/d1-shards

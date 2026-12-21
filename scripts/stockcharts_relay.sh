@@ -3,6 +3,7 @@ set -euo pipefail
 
 branch=data/stockcharts
 snapshot=stockcharts_rrg.json
+exness_snapshot=exness_stocks.json
 temp_dir=
 result=failed
 
@@ -60,21 +61,34 @@ fi
 temp_root=${TMPDIR:-$HOME/.cache/tmp}
 mkdir -p -- "$temp_root"
 temp_dir=$(mktemp -d "$temp_root/stockcharts-relay.XXXXXXXX")
-git archive refs/remotes/origin/main scripts/fetch_stockcharts_rrg.py filter_pattern | tar -x -C "$temp_dir"
+git archive refs/remotes/origin/main scripts/fetch_stockcharts_rrg.py scripts/fetch_exness_stocks.py filter_pattern | tar -x -C "$temp_dir"
 
+fetched=0
 if "$python" "$temp_dir/scripts/fetch_stockcharts_rrg.py" --out "$temp_dir/$snapshot" >&2; then
     cp -- "$temp_dir/$snapshot" "$snapshot"
+    git add -- "$snapshot"
+    fetched=1
 else
-    status=$?
-    result="fetch failed"
-    exit "$status"
+    echo "StockCharts fetch failed; retaining the previous snapshot." >&2
 fi
 
-git add -- "$snapshot"
+if "$python" "$temp_dir/scripts/fetch_exness_stocks.py" --out "$temp_dir/$exness_snapshot" >&2; then
+    cp -- "$temp_dir/$exness_snapshot" "$exness_snapshot"
+    git add -- "$exness_snapshot"
+    fetched=1
+else
+    echo "Exness fetch failed; retaining the previous snapshot." >&2
+fi
+
+if (( fetched == 0 )); then
+    result="fetch failed"
+    exit 1
+fi
+
 result=unchanged
-if ! git diff --cached --quiet -- "$snapshot"; then
+if ! git diff --cached --quiet -- "$snapshot" "$exness_snapshot"; then
     result="commit failed"
-    git commit -m "Refresh StockCharts RRG relay" >&2
+    git commit -m "Refresh StockCharts and Exness relay" >&2
     result=updated
 fi
 success=$result

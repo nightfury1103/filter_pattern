@@ -25,7 +25,7 @@ from bs4 import BeautifulSoup
 from .chart import render_chart
 from .data import load_config
 from .detector import detect_pattern
-from .exness import is_exness_supported_symbol
+from .exness_catalog import catalog_diagnostics, catalog_symbols, load_exness_stocks
 from .models import Candle, ScanResult, SymbolSpec, VCPConfig
 from .providers import load_ccxt_ohlcv_many, load_yahoo_ohlcv_many
 from .providers import load_vnstock_ohlcv_many
@@ -382,14 +382,15 @@ def build_usstock_rrg_demo(
     _clear_images(chart_dir)
     _clear_images(rrg_dir)
 
-    sp500 = _load_sp500_constituents()
+    catalog = load_exness_stocks()
+    sp500 = _exness_sector_members(_safe_load_sp500_constituents(), catalog)
     sector_series = _fetch_us_sector_rrg()
     accepted_sectors = _accepted_sectors(sector_series)
     if max_sectors is not None:
         accepted_sectors = accepted_sectors[: max(0, max_sectors)]
     stock_rrg = _accepted_stocks_for_sectors(accepted_sectors, sp500)
     rrg_approved_before_broker = len(stock_rrg)
-    stock_rrg = _filter_exness_supported_us_stocks(stock_rrg)
+    stock_rrg = _filter_exness_supported_us_stocks(stock_rrg, catalog_symbols(catalog))
     stock_rrg.sort(key=lambda item: float(item.intent["score"]), reverse=True)
     if max_symbols is not None:
         stock_rrg = stock_rrg[: max(0, max_symbols)]
@@ -471,6 +472,7 @@ def build_usstock_rrg_demo(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "timeframe": active_timeframe,
         "market": "US stock",
+        "exness_stocks": catalog_diagnostics(catalog, [row["symbol"] for row in rejected if row["evidence"]["status"] == "data_error"]),
         "rrg_filter": {
             "sector_count": len(accepted_sectors),
             "approved_symbol_count": len(stock_rrg),
@@ -934,8 +936,32 @@ def _accepted_stocks_for_sectors(accepted_sectors: list[dict], sp500: list[dict]
     return selections
 
 
-def _filter_exness_supported_us_stocks(selections: list[RRGSelection]) -> list[RRGSelection]:
-    return [item for item in selections if is_exness_supported_symbol(item.symbol, "US stock")]
+def _exness_sector_members(constituents: list[dict], catalog: dict) -> list[dict]:
+    """Supplement S&P sector mappings for Exness-listed companies outside the index."""
+    sector_by_industry = {sector.lower(): sector for sector in SECTOR_ETFS}
+    sector_by_industry.update({
+        "finance": "Financials",
+        "healthcare": "Health Care",
+        "industrial": "Industrials",
+        "technology": "Information Technology",
+        "telecommunications": "Communication Services",
+        "basic materials": "Materials",
+    })
+    known = {row["Symbol"].replace("-", ".") for row in constituents}
+    extra = []
+    for stock in catalog["stocks"]:
+        sector = sector_by_industry.get(stock["industry"].lower())
+        if sector and stock["symbol"] not in known:
+            extra.append({"Symbol": stock["symbol"], "GICS Sector": sector})
+    return constituents + extra
+
+
+def _filter_exness_supported_us_stocks(
+    selections: list[RRGSelection], symbols: set[str] | None = None,
+) -> list[RRGSelection]:
+    if symbols is None:
+        symbols = catalog_symbols(load_exness_stocks())
+    return [item for item in selections if item.symbol in symbols]
 
 
 def _accepted_crypto_symbols(symbols: list[str], timeframe: str) -> list[RRGSelection]:

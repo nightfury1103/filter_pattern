@@ -11,12 +11,13 @@ from .data import config_to_json, load_config, load_ohlcv_csv
 from .detector import detect_pattern
 from .direction import DirectionMarketContext, annotate_result_with_direction_authority, build_market_context
 from .exness import filter_exness_supported
+from .exness_catalog import catalog_diagnostics, catalog_symbols, load_exness_stocks
 from .models import Candle, ScanResult, SymbolSpec, VCPConfig, VCPEvidence
 from .providers import load_ccxt_ohlcv_many, load_vnstock_ohlcv_many, load_yahoo_ohlcv_many
 from .report import apply_watchlist_changes, refresh_trigger_warnings, result_payload, write_html_report
 from .stock_sectors import sector_return_totals
 from .techniques import MINERVINI_VCP_SCAN_SETUPS, NHATHOAI_SCAN_SETUPS, normalize_setup, normalize_technique
-from .universe import UniverseSymbol, expand_crypto_universe, get_universe
+from .universe import UniverseSymbol, expand_crypto_universe, get_universe, replace_us_stocks
 
 
 NEAR_MATCH_CHART_LIMIT = 20
@@ -261,12 +262,7 @@ def scan_market(
     candidates: list[dict] = []
     rejected: list[dict] = []
     rejected_candles: dict[str, tuple[ScanResult, list]] = {}
-    universe = get_universe(universe_name)
-    if broker_filter == "exness":
-        universe = filter_exness_supported(universe)
-    elif broker_filter != "all":
-        raise ValueError("unknown broker filter. Choose one of: all, exness")
-    universe = _filter_markets(universe, markets)
+    universe, exness_catalog = _market_universe(universe_name, broker_filter, markets)
     universe, crypto_settings = _expand_crypto_if_supported(universe, data_provider)
     universe = _shard_universe(universe, shard_index, shard_count)
     if limit is not None:
@@ -301,7 +297,7 @@ def scan_market(
                 ).to_json()
             )
             continue
-        if data is None:
+        if data is None or (item.market == "US stock" and not data):
             rejected.append(
                 ScanResult(
                     symbol=symbol,
@@ -416,6 +412,13 @@ def scan_market(
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
+    if exness_catalog is not None:
+        exness_symbols = catalog_symbols(exness_catalog)
+        payload["exness_stocks"] = catalog_diagnostics(
+            exness_catalog,
+            [item.symbol for item in universe if item.market == "US stock" and item.symbol in exness_symbols
+             and (isinstance(downloaded.get(item.yahoo_symbol), Exception) or not downloaded.get(item.yahoo_symbol))],
+        )
     apply_watchlist_changes(payload, previous_results_path)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
@@ -450,12 +453,7 @@ def scan_all_market(
     candidates: list[dict] = []
     rejected: list[dict] = []
     rejected_candles: dict[str, tuple[ScanResult, list]] = {}
-    universe = get_universe(universe_name)
-    if broker_filter == "exness":
-        universe = filter_exness_supported(universe)
-    elif broker_filter != "all":
-        raise ValueError("unknown broker filter. Choose one of: all, exness")
-    universe = _filter_markets(universe, markets)
+    universe, exness_catalog = _market_universe(universe_name, broker_filter, markets)
     universe, crypto_settings = _expand_crypto_if_supported(universe, data_provider)
     universe = _shard_universe(universe, shard_index, shard_count)
     if limit is not None:
@@ -491,7 +489,7 @@ def scan_all_market(
                 ).to_json()
             )
             continue
-        if data is None:
+        if data is None or (item.market == "US stock" and not data):
             rejected.append(
                 ScanResult(
                     symbol=symbol,
@@ -585,11 +583,39 @@ def scan_all_market(
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
+    if exness_catalog is not None:
+        exness_symbols = catalog_symbols(exness_catalog)
+        payload["exness_stocks"] = catalog_diagnostics(
+            exness_catalog,
+            [item.symbol for item in universe if item.market == "US stock" and item.symbol in exness_symbols
+             and (isinstance(downloaded.get(item.yahoo_symbol), Exception) or not downloaded.get(item.yahoo_symbol))],
+        )
     apply_watchlist_changes(payload, previous_results_path)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
     write_html_report(results_path, output_dir / "index.html")
     return results_path
+
+
+def _market_universe(
+    universe_name: str, broker_filter: str, markets: str | None,
+) -> tuple[list[UniverseSymbol], dict | None]:
+    # The Exness list includes non-S&P 500 companies. No Wikipedia request is
+    # needed for a broker-restricted broad universe.
+    base_name = "default" if broker_filter == "exness" and universe_name.lower() in {"broad", "sp500"} else universe_name
+    universe = get_universe(base_name)
+    if universe_name.lower() == "sp500" and base_name == "default":
+        universe = [item for item in universe if item.market == "US stock"]
+    universe = _filter_markets(universe, markets)
+    if broker_filter not in {"exness", "all"}:
+        raise ValueError("unknown broker filter. Choose one of: all, exness")
+    catalog = load_exness_stocks() if any(item.market == "US stock" for item in universe) else None
+    if broker_filter == "exness":
+        symbols = catalog_symbols(catalog) if catalog is not None else set()
+        if catalog is not None:
+            universe = replace_us_stocks(universe, symbols)
+        universe = filter_exness_supported(universe, symbols)
+    return universe, catalog
 
 
 def _load_market_config(config_path: str | Path | None) -> tuple[VCPConfig, str, str]:

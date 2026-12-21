@@ -112,6 +112,17 @@ def get_universe(name: str) -> list[UniverseSymbol]:
     raise ValueError("unknown universe. Choose one of: default, sp500, broad")
 
 
+def replace_us_stocks(items: list[UniverseSymbol], symbols: set[str]) -> list[UniverseSymbol]:
+    """Use the broker's entire stock list, preserving known exchange mappings."""
+    existing = {item.symbol: item for item in _us_stocks()}
+    existing.update({item.symbol: item for item in items if item.market == "US stock"})
+    stocks = [
+        existing.get(symbol, UniverseSymbol(symbol, "US stock", symbol, symbol.replace(".", "-")))
+        for symbol in sorted(symbols)
+    ]
+    return stocks + [item for item in items if item.market != "US stock"]
+
+
 def expand_crypto_universe(
     items: list[UniverseSymbol],
     exchange_id: str = ",".join(CRYPTO_EXCHANGE_PRIORITY),
