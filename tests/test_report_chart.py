@@ -1508,7 +1508,8 @@ def test_combined_d1_refreshes_only_the_main_rrg_overview(tmp_path: Path, monkey
     crypto = _candidate("BTCUSDT", "bb", 90, "WAITING")
     crypto.update(market="Crypto", timeframe="D1", rrg=btc["rrg"])
     stock = _candidate("AAPL", "bb", 90, "WAITING")
-    stock.update(market="US stock", timeframe="D1", sector="Information Technology")
+    stock.update(market="US stock", timeframe="D1", sector="Information Technology",
+                 rrg=_overview_representative("AAPL", "US stock", "LEADING")["rrg"])
     payload = result_payload([crypto, stock], [], {"timeframe": "D1"})
     payload["rrg_reference"] = {"market_representatives": [vn, btc, old_spy]}
     dates = [datetime(2026, 8, 1).date() + timedelta(days=i) for i in range(30)]
@@ -1566,6 +1567,8 @@ def test_combined_d1_refreshes_only_the_main_rrg_overview(tmp_path: Path, monkey
     assert re.search(r'</section>\s+<section class="sector-rrg-grid"', html)
     detail = html.split('data-rrg-market="Crypto"', 1)[1].split("</svg>", 1)[0]
     assert "BTCUSD current" in detail
+    stock_detail = html.split('data-stock-rrg-market="US stock"', 1)[1].split("</svg>", 1)[0]
+    assert set(re.findall(r'<circle class="rrg-dot"[^>]*><title>([^<]+) current</title>', stock_detail)) == {"AAPL"}
     saved = json.loads(results_path.read_text())
     assert saved["rrg_reference"]["market_representatives"] == [btc, old_spy, vn]
     refreshed = {row["symbol"]: row["rrg"] for row in saved["d1_market_overview"]["representatives"]}
@@ -1636,6 +1639,62 @@ def test_d1_report_renders_sector_status_card_table_and_two_way_sync(tmp_path: P
     assert "function syncSectorRrg" in html
     assert "showSectorTooltip" in html
     assert "is-chart-dimmed" in html
+
+
+@pytest.mark.parametrize("with_sector_charts", [True, False])
+def test_d1_individual_stock_rrgs_are_visible_in_each_market_section(tmp_path: Path, with_sector_charts: bool) -> None:
+    symbols_by_market = {"US stock": ["AAPL", "MSFT"], "Vietnam stock": ["FPT", "VCB"]}
+    rows = []
+    for market, symbols in symbols_by_market.items():
+        for symbol in symbols:
+            stock = _candidate(symbol, "bb", 90, "WAITING")
+            rrg = _overview_representative(symbol, market, "LEADING")["rrg"]
+            rrg["rrg_series"].insert(0, {"x": 98, "y": 99, "end": "2026-08-15"})
+            stock.update(market=market, sector="Technology", rrg=rrg)
+            rows.append(stock)
+    # Multiple setup matches must plot the same stock only once.
+    rows.append({**rows[0], "setup": "vcp"})
+    payload = result_payload(rows, [], {"timeframe": "D1"})
+    payload["d1_market_overview"] = {
+        "representatives": [_overview_representative("SPY", "US stock", "LEADING")] if with_sector_charts else [],
+        "unavailable": [],
+    }
+    if with_sector_charts:
+        payload["sector_rrg"] = {
+            market: {"benchmark": "Benchmark", "sectors": [{
+                "sector": "Technology", "quadrant": "LEADING", "stock_count": len(symbols),
+                "series": [{"x": 100, "y": 101}, {"x": 102, "y": 103}],
+            }]}
+            for market, symbols in symbols_by_market.items()
+        }
+
+    html = report.write_html_payload(payload, tmp_path / "d1" / "index.html").read_text()
+
+    for market, symbols in symbols_by_market.items():
+        section = re.search(
+            rf'<section class="stock-rrg-row" data-stock-rrg-section="{market}"[^>]*>(.*?)</section>', html, re.S,
+        )
+        assert section is not None
+        assert "hidden" not in section.group().split(">", 1)[0]
+        panel = section.group(1)
+        chart_start = panel.index(f'<div class="rrg-chart-shell" data-stock-rrg-market="{market}">')
+        if with_sector_charts:
+            assert panel.index(f'data-sector-market="{market}"') < chart_start
+        chart = panel[chart_start:]
+        for series_class, suffix in (
+            ("rrg-dot", "current"),
+            ("rrg-tail rrg-history-tail", "historical RRG tail"),
+            ("rrg-tail rrg-direction-head", "direction: previous to current"),
+        ):
+            assert sorted(re.findall(
+                rf'class="{series_class}"[^>]*><title>([^<]+) {suffix}</title>', chart,
+            )) == sorted(symbols)
+        assert f'data-rrg-market="{market}"' not in html
+    assert '<option value="all">All markets</option>' in html
+    assert "row.hidden = market !== 'all' && row.dataset.stockRrgSection !== market;" in html
+    assert "document.querySelectorAll('[data-rrg-market]')" in html
+    assert "@media (max-width: 720px)" in html
+    assert ".sector-rrg-grid, .stock-rrg-row { grid-template-columns: minmax(0, 1fr); }" in html
 
 
 def test_d1_sector_sync_checks_market_and_preserves_focus_on_reorder(tmp_path: Path) -> None:

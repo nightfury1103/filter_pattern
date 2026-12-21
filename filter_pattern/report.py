@@ -471,12 +471,6 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     data_errors_by_market = payload.get("data_errors_by_market") or _data_errors_by_market(payload.get("rejected", []))
     markets = sorted(scanned_by_market)
     market_options = "\n".join(f'<option value="{escape(market)}">{escape(market)}</option>' for market in markets)
-    sector_filter, sector_charts, sector_status_card = _sector_report_controls(
-        payload.get("sector_rrg", {}),
-        candidates + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
-        markets,
-        all_rows=candidates + payload.get("rejected", []) + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
-    )
     technique_options = "\n".join(
         f'<option value="{escape(technique_name)}">{escape(technique_name)}</option>'
         for technique_name in _techniques_in_rows(
@@ -571,7 +565,17 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     setup_panel = _setup_distribution_panel(candidates)
     market_panel = _market_distribution_panel(scanned_by_market, data_errors_by_market)
     rrg_rows = candidates + trigger_warnings + all_review_setups + near_matches
-    rrg_overview = _rrg_market_overview_section(payload, rrg_rows)
+    stock_rrg_by_market = (
+        _rrg_items_by_market(_rrg_overview_items(rrg_rows)) if timeframe == "D1" else None
+    )
+    sector_filter, sector_charts, sector_status_card = _sector_report_controls(
+        payload.get("sector_rrg", {}),
+        candidates + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
+        markets,
+        all_rows=candidates + payload.get("rejected", []) + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
+        stock_rrg_by_market=stock_rrg_by_market,
+    )
+    rrg_overview = _rrg_market_overview_section(payload, rrg_rows, separate_stock_charts=timeframe == "D1")
     compass_overview = compass_panel(output_file, embed=True)
     new_count = int(change_counts.get("NEW", 0))
     dropped_count = len(dropped)
@@ -850,6 +854,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     .rrg-chart-shell[hidden] {{ display: none; }}
     .rrg-chart-title {{
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       gap: 10px;
       color: #334155;
@@ -887,6 +892,16 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       gap: 14px;
       margin-bottom: 14px;
     }}
+    .stock-rrg-row {{
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+      align-items: start;
+      gap: 14px;
+      min-width: 0;
+    }}
+    .stock-rrg-row[hidden] {{ display: none; }}
+    .stock-rrg-row > .rrg-chart-shell {{ min-width: 0; margin-bottom: 0; }}
     .sector-rrg {{
       min-width: 0;
       margin-bottom: 0;
@@ -1596,12 +1611,12 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     }}
     @media (max-width: 720px) {{
       .page {{ padding: 16px; }}
-      header {{ grid-template-columns: 1fr; }}
+      header {{ grid-template-columns: minmax(0, 1fr); margin-inline: -16px; }}
       .run-meta {{ justify-content: flex-start; }}
       .toolbar {{ grid-template-columns: 1fr; position: static; }}
       .card-head {{ flex-direction: column; }}
       .score {{ text-align: left; }}
-      .overview-score, .market-status-grid, .sector-rrg-grid {{ grid-template-columns: 1fr; }}
+      .overview-score, .market-status-grid, .sector-rrg-grid, .stock-rrg-row {{ grid-template-columns: minmax(0, 1fr); }}
       .stats, .metrics {{ grid-template-columns: 1fr; }}
     }}
   </style>
@@ -1708,6 +1723,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     const marketFilter = document.getElementById('marketFilter');
     const sectorFilter = document.getElementById('sectorFilter');
     const sectorCharts = document.querySelectorAll('[data-sector-market]');
+    const stockRrgRows = document.querySelectorAll('[data-stock-rrg-section]');
     const sectorActions = document.querySelectorAll('[data-sector-action]');
     const sectorStatusCard = document.getElementById('sectorStatusCard');
     const sectorSeriesByKey = new Map();
@@ -1841,6 +1857,9 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       const timeframe = timeframeFilter.value;
       const market = marketFilter.value;
       const sector = sectorFilter?.value || 'all';
+      for (const row of stockRrgRows) {{
+        row.hidden = market !== 'all' && row.dataset.stockRrgSection !== market;
+      }}
       for (const chart of sectorCharts) {{
         chart.hidden = market !== 'all' && chart.dataset.sectorMarket !== market;
       }}
@@ -3957,7 +3976,8 @@ def _sector_rrg_chart_html(items: list[dict], market: str, title: str, subtitle:
 
 
 def _sector_report_controls(
-    charts: dict, rows: list[dict], markets: list[str], all_rows: list[dict] | None = None
+    charts: dict, rows: list[dict], markets: list[str], all_rows: list[dict] | None = None,
+    *, stock_rrg_by_market: dict[str, list[dict]] | None = None,
 ) -> tuple[str, str, str]:
     if not isinstance(charts, dict):
         charts = {}
@@ -3974,7 +3994,8 @@ def _sector_report_controls(
 
     groups = []
     plots = []
-    for market in sorted(set(markets).intersection(BENCHMARKS)):
+    stock_markets = set(markets) | set(stock_rrg_by_market or {})
+    for market in sorted(stock_markets.intersection(BENCHMARKS)):
         raw_chart = charts.get(market)
         chart = raw_chart if isinstance(raw_chart, dict) else {}
         raw_sectors = chart.get("sectors")
@@ -4035,6 +4056,7 @@ def _sector_report_controls(
             f'<option value="sector|{escape(market)}|{escape(name)}" data-stock-count="{len(symbol_counts.get((market, name), set()))}">{escape(name)}</option>'
             for name in sorted(names)
         ]
+        chart_html = ""
         if items:
             options.extend(
                 f'<option value="quadrant|{escape(market)}|{quadrant}">{quadrant.title()} sectors</option>'
@@ -4042,8 +4064,27 @@ def _sector_report_controls(
             )
             benchmark = str(chart.get("benchmark") or "Benchmark")
             chart_html = _sector_rrg_chart_html(items, market, f"{market} Sector RRG", f"vs {benchmark}")
-            if chart_html:
-                plots.append(chart_html)
+        if stock_rrg_by_market is not None:
+            stock_chart = _rrg_overview_chart_svg(
+                [item for item in stock_rrg_by_market.get(market, []) if item.get("series")],
+                market,
+                f"Daily RRG Chart - {market}",
+                "Detailed daily RRG for the selected market",
+                stock_chart=True,
+            )
+            if chart_html or stock_chart:
+                if not stock_chart:
+                    stock_chart = (
+                        f'<div class="rrg-chart-shell" data-stock-rrg-market="{escape(market)}">'
+                        f'<div class="rrg-chart-title"><strong>Daily RRG Chart - {escape(market)}</strong></div>'
+                        '<div class="rrg-chart-empty">Individual stock RRG data is unavailable for this report.</div></div>'
+                    )
+                plots.append(
+                    f'<section class="stock-rrg-row" data-stock-rrg-section="{escape(market)}" '
+                    f'aria-label="{escape(market)} RRG charts">{chart_html}{stock_chart}</section>'
+                )
+        elif chart_html:
+            plots.append(chart_html)
         groups.append(f'<optgroup label="{escape(market)}">{"".join(options)}</optgroup>')
 
     if not groups:
@@ -4061,7 +4102,7 @@ def _sector_report_controls(
     return control, charts_html, status_card
 
 
-def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
+def _rrg_market_overview_section(payload: dict, rows: list[dict], *, separate_stock_charts: bool = False) -> str:
     detail_items = _rrg_overview_items(rows)
     original_representatives = _rrg_market_representative_items(payload, detail_items)
     overview = payload.get("d1_market_overview")
@@ -4105,6 +4146,8 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict]) -> str:
     charts = [all_chart]
     original_by_market = _rrg_items_by_market(original_representatives)
     for market, market_items in sorted(_rrg_items_by_market(detail_items).items()):
+        if separate_stock_charts and market in BENCHMARKS:
+            continue
         if market == "Crypto" and original_by_market.get(market):
             market_items = [item for item in original_by_market[market] if item.get("available", True)]
         market_chart = _rrg_overview_chart_svg(
@@ -4233,7 +4276,7 @@ def _rrg_overview_series(rrg: dict, intent: dict) -> list[tuple[float, float]]:
 def _rrg_overview_chart_svg(
     items: list[dict], market: str = "all", title: str = "Daily RRG Chart",
     subtitle: str = "Tail: older -> current", hidden: bool = False, *,
-    sector_chart: bool = False, note_html: str = "",
+    sector_chart: bool = False, note_html: str = "", stock_chart: bool = False,
 ) -> str:
     points = [point for item in items for point in item.get("series", [])]
     if not points:
@@ -4339,6 +4382,9 @@ def _rrg_overview_chart_svg(
     legend = ""
     svg_role = 'role="img" aria-label="Daily RRG overview chart"'
     axis_prefix = "JdK "
+    if stock_chart:
+        shell = f'data-stock-rrg-market="{escape(market)}"'
+        svg_role = f'role="img" aria-label="{escape(title)}"'
     if sector_chart:
         shell = f'data-sector-market="{escape(market)}"'
         shell_class += " sector-rrg"
