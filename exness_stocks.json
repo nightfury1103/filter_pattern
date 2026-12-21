@@ -1,0 +1,463 @@
+{
+  "source": "live",
+  "article_id": 17854435814428,
+  "article_updated_at": "2026-11-24T08:51:27Z",
+  "fetched_at": "2026-12-21T15:17:12.846727+00:00",
+  "stocks": [
+    {
+      "symbol": "AMZN",
+      "name": "Amazon.com, Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "BABA",
+      "name": "Alibaba Group Holding Limited",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "COST",
+      "name": "Costco Wholesale Corporation",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "EBAY",
+      "name": "eBay Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "EDU",
+      "name": "New Oriental Education & Technology Group Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "F",
+      "name": "Ford Motor Company",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "HD",
+      "name": "Home Depot, Inc. (The)",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "JD",
+      "name": "JD.com, Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "LI",
+      "name": "Li Auto Inc",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "MA",
+      "name": "Mastercard Incorporated",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "MCD",
+      "name": "McDonalds Corporation",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "NFLX",
+      "name": "Netflix, Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "NIO",
+      "name": "NIO Limited",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "NKE",
+      "name": "Nike, Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "PDD",
+      "name": "Pinduoduo Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "PG",
+      "name": "Procter & Gamble Company (The)",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "PYPL",
+      "name": "PayPal Holdings, Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "SBUX",
+      "name": "Starbucks Corporation",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "TAL",
+      "name": "TAL Education Group",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "TME",
+      "name": "Tencent Music Entertainment Group",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "TSLA",
+      "name": "Tesla Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "UPS",
+      "name": "United Parcel Service, Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "V",
+      "name": "Visa Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "VIPS",
+      "name": "Vipshop",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "WMT",
+      "name": "Walmart Inc.",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "XPEV",
+      "name": "XPeng Inc",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "YUMC",
+      "name": "Yum China Holdings, Inc",
+      "industry": "Consumer discretionary"
+    },
+    {
+      "symbol": "CVS",
+      "name": "CVS Health Corporation",
+      "industry": "Consumer staples"
+    },
+    {
+      "symbol": "KO",
+      "name": "Coca-Cola Company",
+      "industry": "Consumer staples"
+    },
+    {
+      "symbol": "MDLZ",
+      "name": "Mondelez International, Inc.",
+      "industry": "Consumer staples"
+    },
+    {
+      "symbol": "PEP",
+      "name": "PepsiCo, Inc.",
+      "industry": "Consumer staples"
+    },
+    {
+      "symbol": "XOM",
+      "name": "Exxon Mobil Corporation",
+      "industry": "Energy"
+    },
+    {
+      "symbol": "BAC",
+      "name": "Bank of America Corporation",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "BEKE",
+      "name": "KE Holdings Inc",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "CME",
+      "name": "CME Group Inc.",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "C",
+      "name": "Citigroup Inc.",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "FUTU",
+      "name": "Futu Holdings Ltd",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "JPM",
+      "name": "J P Morgan Chase & Co",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "MS",
+      "name": "Morgan Stanley",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "WFC",
+      "name": "Wells Fargo & Company",
+      "industry": "Finance"
+    },
+    {
+      "symbol": "ABBV",
+      "name": "AbbVie Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "ABT",
+      "name": "Abbott Laboratories",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "AMGN",
+      "name": "Amgen Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "BIIB",
+      "name": "Biogen Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "BMY",
+      "name": "Bristol-Myers Squibb Company",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "GILD",
+      "name": "Gilead Sciences, Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "ISRG",
+      "name": "Intuitive Surgical, Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "JNJ",
+      "name": "Johnson & Johnson",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "LLY",
+      "name": "Eli Lilly and Company",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "MMM",
+      "name": "3M Company",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "MO",
+      "name": "Altria Group, Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "MRK",
+      "name": "Merck & Company, Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "PFE",
+      "name": "Pfizer, Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "PM",
+      "name": "Philip Morris International Inc",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "REGN",
+      "name": "Regeneron Pharmaceuticals, Inc.",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "UNH",
+      "name": "UnitedHealth Group Incorporated",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "VRTX",
+      "name": "Vertex Pharmaceuticals Incorporated",
+      "industry": "Healthcare"
+    },
+    {
+      "symbol": "BA",
+      "name": "Boeing Company",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "CSX",
+      "name": "CSX Corporation",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "LIN",
+      "name": "Linde plc",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "LMT",
+      "name": "Lockheed Martin Corporation",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "SPCX",
+      "name": "Space Exploration Technologies Corporation",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "TMO",
+      "name": "Thermo Fisher Scientific Inc",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "ZTO",
+      "name": "ZTO Express (Cayman) Inc.",
+      "industry": "Industrial"
+    },
+    {
+      "symbol": "AMT",
+      "name": "American Tower Corporation (REIT)",
+      "industry": "Real estate"
+    },
+    {
+      "symbol": "EQIX",
+      "name": "Equinix, Inc.",
+      "industry": "Real estate"
+    },
+    {
+      "symbol": "AAPL",
+      "name": "Apple Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "ADBE",
+      "name": "Adobe Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "ADP",
+      "name": "Automatic Data Processing, Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "AMD",
+      "name": "Advanced Micro Devices, Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "ANT",
+      "name": "Anthropic, PBC",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "AVGO",
+      "name": "Broadcom Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "BIDU",
+      "name": "Baidu, Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "BILI",
+      "name": "Bilibili Inc",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "FTNT",
+      "name": "Fortinet, Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "GOOGL",
+      "name": "Alphabet Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "IBM",
+      "name": "International Business Machines Corporation",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "INTC",
+      "name": "Intel Corporation",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "INTU",
+      "name": "Intuit Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "META",
+      "name": "META Platforms, Inc.",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "MSFT",
+      "name": "Microsoft Corporation",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "NTES",
+      "name": "NetEase Inc",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "NVDA",
+      "name": "NVIDIA Corporation",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "ORCL",
+      "name": "Oracle Corporation",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "TSM",
+      "name": "Taiwan Semiconductor Manufacturing Company, Limited",
+      "industry": "Technology"
+    },
+    {
+      "symbol": "CHTR",
+      "name": "Charter Communications, Inc.",
+      "industry": "Telecommunications"
+    },
+    {
+      "symbol": "CMCSA",
+      "name": "Comcast Corporation",
+      "industry": "Telecommunications"
+    },
+    {
+      "symbol": "CSCO",
+      "name": "Cisco Systems, Inc.",
+      "industry": "Telecommunications"
+    },
+    {
+      "symbol": "TMUS",
+      "name": "T-Mobile US, Inc.",
+      "industry": "Telecommunications"
+    },
+    {
+      "symbol": "T",
+      "name": "AT&T Inc",
+      "industry": "Telecommunications"
+    },
+    {
+      "symbol": "VZ",
+      "name": "Verizon Communications Inc.",
+      "industry": "Telecommunications"
+    }
+  ]
+}
