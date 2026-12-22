@@ -70,26 +70,13 @@ def _positive_close(value) -> float | None:
     return numeric if isfinite(numeric) and numeric > 0 else None
 
 
-def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
-    from .rrg_dashboard import rrg_quadrant
-
-    if not isinstance(compass, dict):
+def benchmark_closes(compass: dict, ticker: str) -> dict[str, float]:
+    assets = compass.get("assets") if isinstance(compass, dict) else None
+    asset = assets.get(ticker) if isinstance(assets, dict) else None
+    if not isinstance(asset, dict):
         return {}
-    assets = compass.get("assets")
-    if not isinstance(assets, dict):
-        return {}
-
-    charts = {}
-    for market, (ticker, label) in BENCHMARKS.items():
-        batches = [
-            batch[market]
-            for batch in total_batches
-            if isinstance(batch, dict) and isinstance(batch.get(market), dict)
-        ]
-        if not batches:
-            continue
-        asset = assets.get(ticker)
-        history = asset.get("history") if isinstance(asset, dict) else None
+    for key in ("history", "benchmark_closes"):
+        history = asset.get(key)
         if not isinstance(history, list):
             continue
         closes = {}
@@ -100,6 +87,24 @@ def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
             close = _positive_close(bar.get("close"))
             if isinstance(date, str) and date and close is not None:
                 closes[date] = close
+        if len(closes) >= 2:
+            return closes
+    return {}
+
+
+def sector_rrg(total_batches: list[dict], compass: dict) -> dict:
+    from .rrg_dashboard import rrg_quadrant
+
+    charts = {}
+    for market, (ticker, label) in BENCHMARKS.items():
+        batches = [
+            batch[market]
+            for batch in total_batches
+            if isinstance(batch, dict) and isinstance(batch.get(market), dict)
+        ]
+        if not batches:
+            continue
+        closes = benchmark_closes(compass, ticker)
         dates = sorted(closes)
         if len(dates) < 2:
             continue

@@ -90,12 +90,16 @@ def test_fetch_uses_existing_daily_providers_and_isolates_failure(monkeypatch):
         calls.append(('vn',symbols,kw));raise RuntimeError('unavailable')
     monkeypatch.setattr(cp,'load_yahoo_ohlcv_many',yahoo)
     monkeypatch.setattr(cp,'load_vnstock_ohlcv_many',vn)
+    monkeypatch.setattr(cp.time, "sleep", lambda _: None)
     result=cp.fetch_sources()
     assert set(result)==set(cp.SOURCES)
     assert isinstance(result['E1VFVN30'],RuntimeError)
     assert calls[0][2]=={'period':'10y','timeframe':'D1'}
     assert 'GC=F' in calls[0][1] and 'BTC-USD' in calls[0][1]
-    assert calls[1][2]=={'period':'10y','timeframe':'D1'}
+    assert [call[2] for call in calls[1:]]==[
+        {'period':'10y','timeframe':'D1','source':source}
+        for source in ('VCI','VCI','VCI','DNSE')
+    ]
 
 
 def test_workflow_refreshes_before_combined_reports_and_validation():
@@ -107,3 +111,53 @@ def test_workflow_refreshes_before_combined_reports_and_validation():
     assert 'vnstocks.com' not in text
     assert not re.search(r"pip install[^\n]*(?:vnstock|vnai)", text, re.IGNORECASE)
     assert 'name: Install Compass Vietnam data provider' not in text
+
+
+def test_vietcap_retries_before_dnse(monkeypatch):
+    cs = candles()
+    calls = []
+    monkeypatch.setattr(cp, 'load_yahoo_ohlcv_many', lambda *args, **kwargs: {})
+    monkeypatch.setattr(cp.time, 'sleep', lambda _: None)
+
+    def vn(symbols, *, period, timeframe, source):
+        calls.append(source)
+        return {'E1VFVN30': cs if source == 'DNSE' else RuntimeError('unavailable')}
+
+    monkeypatch.setattr(cp, 'load_vnstock_ohlcv_many', vn)
+    assert cp.fetch_sources()['E1VFVN30'] == cs
+    assert calls == ['VCI', 'VCI', 'VCI', 'DNSE']
+    calls.clear()
+
+    def recovered(symbols, *, period, timeframe, source):
+        calls.append(source)
+        return {'E1VFVN30': cs if len(calls) == 2 else []}
+
+    monkeypatch.setattr(cp, 'load_vnstock_ohlcv_many', recovered)
+    assert cp.fetch_sources()['E1VFVN30'] == cs
+    assert calls == ['VCI', 'VCI']
+
+
+def test_rejected_ohlc_preserves_sector_benchmark_closes(tmp_path):
+    from dataclasses import replace
+    from filter_pattern.stock_sectors import sector_rrg
+
+    cs = candles()
+    bad = [replace(cs[0], high=cs[0].low), *cs[1:]]
+    cutoff = cs[-1].datetime.date()
+    valid = cp.build_payload({'E1VFVN30': cs}, cutoff, 'test')
+    manifest = cp.publish(tmp_path, {'E1VFVN30': bad}, cutoff)
+    rejected = json.loads((tmp_path / 'results.json').read_text())
+    asset = rejected['assets']['E1VFVN30']
+    assert 'E1VFVN30' in manifest['missing']
+    assert 'E1VFVN30' in rejected['errors']
+    assert asset['history'] == [] and asset['last_date'] is None
+    assert asset['benchmark_closes'] == [
+        {'date': c.datetime.date().isoformat(), 'close': c.close} for c in cs[-400:]
+    ]
+    totals = [{'Vietnam stock': {'Financials': {
+        f'{a.datetime.date()}/{b.datetime.date()}': [0.002 + i * 0.0001, 1]
+        for i, (a, b) in enumerate(zip(cs[-30:], cs[-29:]))
+    }}}]
+    expected = sector_rrg(totals, valid)
+    assert expected['Vietnam stock']['sectors']
+    assert sector_rrg(totals, rejected) == expected

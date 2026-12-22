@@ -357,3 +357,22 @@ def test_d1_stock_sector_badges_search_counts_and_nonstock_cards(tmp_path):
     assert not crypto_card.select_one(".sector-badge")
     assert "Financials" not in crypto_card["data-symbols"]
     assert "data-sector" not in crypto_card.attrs
+
+
+def test_combined_report_shows_unavailable_vietnam_sector_benchmark(tmp_path):
+    dates = _sessions()
+    source = tmp_path / "shard.json"
+    benchmark = tmp_path / "compass.json"
+    html_file = tmp_path / "d1" / "index.html"
+    payload = result_payload([_row("VCB", "Vietnam stock", "Financials")], [], {"timeframe": "D1"})
+    payload["sector_returns"] = {"Vietnam stock": {"Financials": {
+        key: [0.01, 1] for key in _return_keys(dates)
+    }}}
+    source.write_text(json.dumps(payload))
+    benchmark.write_text(json.dumps({"assets": {"E1VFVN30": {"history": []}}}))
+    write_combined_outputs([source], html_file, sector_benchmarks_path=benchmark)
+    section = BeautifulSoup(html_file.read_text(), "html.parser").select_one(
+        '[data-stock-rrg-section="Vietnam stock"]'
+    )
+    assert section is not None
+    assert "Vietnam stock sector RRG unavailable: benchmark E1VFVN30 has no data in this scan" in section.get_text()

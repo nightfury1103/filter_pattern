@@ -5,6 +5,8 @@ import argparse
 from datetime import date, datetime, timezone
 from html import escape
 import json
+from math import isfinite
+import time
 from pathlib import Path
 
 from .compass import WARMUP
@@ -40,11 +42,17 @@ def fetch_sources() -> dict[str, list[Candle] | Exception]:
         downloaded = load_yahoo_ohlcv_many(yahoo, period='10y', timeframe='D1')
     except Exception as exc:
         downloaded = dict.fromkeys(yahoo, exc)
-    try:
-        print('Compass: refreshing E1VFVN30 D1 from Vietcap/DNSE (10y)',flush=True)
-        vn = load_vnstock_ohlcv_many(['E1VFVN30'], period='10y', timeframe='D1')
-    except Exception as exc:
-        vn = {'E1VFVN30': exc}
+    print('Compass: refreshing E1VFVN30 D1 from Vietcap/DNSE (10y)',flush=True)
+    for attempt, source in enumerate(('VCI', 'VCI', 'VCI', 'DNSE')):
+        if 0 < attempt < 3:
+            time.sleep(attempt)
+        try:
+            vn = load_vnstock_ohlcv_many(['E1VFVN30'], period='10y', timeframe='D1', source=source)
+            candles = vn.get('E1VFVN30')
+            if isinstance(candles, list) and candles:
+                break
+        except Exception as exc:
+            vn = {'E1VFVN30': exc}
     return {s:(vn if s == 'E1VFVN30' else downloaded).get(ticker, ValueError('No data returned'))
             for s,(ticker,_,_) in SOURCES.items()}
 
@@ -66,6 +74,10 @@ def build_payload(downloaded: dict, before: date, generated_at: str) -> dict:
                 raise cs
             if not cs:
                 raise ValueError('No candles returned')
+            a['benchmark_closes'] = [
+                {'date': c.datetime.date().isoformat(), 'close': c.close}
+                for c in cs[-400:] if isfinite(c.close) and c.close > 0
+            ]
             # Match scanner freshness: retain the newest returned D1 candle.
             # Do not synthesize an OHLC bar from an unrelated live quote.
             a['quality'] = validate_source(cs)

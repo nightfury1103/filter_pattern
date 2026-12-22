@@ -14,7 +14,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from .exness import EXNESS_US_STOCKS, is_exness_supported_symbol
 from .compass_navigation import compass_panel
-from .stock_sectors import BENCHMARKS, UNCLASSIFIED, sector_rrg
+from .stock_sectors import BENCHMARKS, UNCLASSIFIED, benchmark_closes, sector_rrg
 
 
 TRIGGER_WARNING_DISTANCE_PCT = 5.0
@@ -340,8 +340,9 @@ def write_watchlist_state(results_path: str | Path, output_path: str | Path) -> 
                 },
             }
         )
-        if item.get("sector"):
-            candidates[-1]["sector"] = item["sector"]
+        for key in ("sector", "sector_index_sector"):
+            if item.get(key):
+                candidates[-1][key] = item[key]
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
     state = {"schema_version": 1, "candidates": candidates}
@@ -368,14 +369,22 @@ def combined_result_payload(
             if isinstance(source.get("sector_returns"), dict)
         ]
         benchmark_path = Path(sector_benchmarks_path)
-        if any(totals) and benchmark_path.is_file():
+        compass = {}
+        if benchmark_path.is_file():
             try:
                 compass = json.loads(benchmark_path.read_text(encoding="utf-8"))
                 charts = sector_rrg(totals, compass)
             except (OSError, UnicodeDecodeError, ValueError, TypeError):
+                compass = {}
                 charts = {}
             if charts:
                 payload["sector_rrg"] = charts
+        missing = [
+            market for market, (ticker, _) in BENCHMARKS.items()
+            if any(batch.get(market) for batch in totals) and not benchmark_closes(compass, ticker)
+        ]
+        if missing:
+            payload["sector_rrg_missing_benchmarks"] = missing
     return payload
 
 
@@ -594,6 +603,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         markets,
         all_rows=None if timeframe == "D1" else card_rows + payload.get("rejected", []),
         stock_rrg_by_market=stock_rrg_by_market,
+        missing_benchmarks=payload.get("sector_rrg_missing_benchmarks", []),
     )
     rrg_overview = _rrg_market_overview_section(payload, rrg_rows, separate_stock_charts=timeframe == "D1")
     compass_overview = compass_panel(output_file, embed=True)
@@ -2730,7 +2740,7 @@ def _dropped_watchlist_item(previous: dict) -> dict:
         "previous_score": evidence.get("score"),
         "previous_status": evidence.get("status"),
         "watchlist_change": "DROPPED",
-        **({"sector": previous["sector"]} if previous.get("sector") else {}),
+        **{key: previous[key] for key in ("sector", "sector_index_sector") if previous.get(key)},
     }
 
 
@@ -4117,6 +4127,7 @@ def _sector_rrg_items(chart: dict) -> list[dict]:
 def _sector_report_controls(
     charts: dict, rows: list[dict], markets: list[str], all_rows: list[dict] | None = None,
     *, stock_rrg_by_market: dict[str, list[dict]] | None = None,
+    missing_benchmarks: list[str] = (),
 ) -> tuple[str, str, str]:
     if not isinstance(charts, dict):
         charts = {}
@@ -4133,7 +4144,7 @@ def _sector_report_controls(
 
     groups = []
     plots = []
-    stock_markets = set(markets) | set(stock_rrg_by_market or {})
+    stock_markets = set(markets) | set(stock_rrg_by_market or {}) | set(missing_benchmarks)
     for market in sorted(stock_markets.intersection(BENCHMARKS)):
         raw_chart = charts.get(market)
         chart = raw_chart if isinstance(raw_chart, dict) else {}
@@ -4154,6 +4165,12 @@ def _sector_report_controls(
             )
             benchmark = str(chart.get("benchmark") or "Benchmark")
             chart_html = _sector_rrg_chart_html(items, market, f"{market} Sector RRG", f"vs {benchmark}")
+        elif market in missing_benchmarks:
+            ticker = BENCHMARKS[market][0]
+            chart_html = (
+                f'<div class="rrg-chart-shell"><p class="rrg-chart-empty">{escape(market)} sector RRG unavailable: '
+                f'benchmark {escape(ticker)} has no data in this scan</p></div>'
+            )
         if stock_rrg_by_market is not None:
             stock_chart = _rrg_overview_chart_svg(
                 [item for item in stock_rrg_by_market.get(market, []) if item.get("series")],

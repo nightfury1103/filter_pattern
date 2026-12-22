@@ -993,3 +993,27 @@ def test_exness_dynamic_scan_skips_unpriceable_stocks_and_publishes_diagnostics(
     html, _ = write_combined_outputs([results], tmp_path / "public/d1/index.html", exness_debug_path=debug)
     assert json.loads(debug.read_text()) == payload["exness_stocks"]
     assert "Exness stock list: 4 symbols (updated 2026-12-21, source relay)" in html.read_text()
+
+
+@pytest.mark.parametrize("scan_fn", [scan_market, scan_all_market])
+def test_dropped_stock_gets_catalogue_sector_and_badge(tmp_path, monkeypatch, scan_fn):
+    from bs4 import BeautifulSoup
+    from filter_pattern import rrg_dashboard
+
+    catalogue = {"stocks": [{"symbol": "PDD", "industry": "Consumer Discretionary"}]}
+    monkeypatch.setattr(scanner, "_market_universe", lambda *args: ([], catalogue))
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *args, **kwargs: {})
+    monkeypatch.setattr(rrg_dashboard, "_safe_load_sp500_constituents", lambda: [])
+    previous = tmp_path / "previous.json"
+    previous.write_text(json.dumps({"candidates": [{
+        "symbol": "PDD", "market": "US stock", "timeframe": "D1", "sector": "Unclassified",
+        "evidence": {"score": 90, "status": "WAITING"},
+    }]}))
+    result = scan_fn(tmp_path / "report", previous_results_path=previous)
+    dropped = json.loads(result.read_text())["watchlist_dropped"][0]
+    assert dropped["sector"] == "Consumer Discretionary"
+    assert dropped["sector_index_sector"] == "Unclassified"
+    card = BeautifulSoup(result.with_name("index.html").read_text(), "html.parser").select_one(
+        'article[data-status="dropped"][data-symbol="PDD"]'
+    )
+    assert card.select_one(".sector-badge").get_text() == "Consumer Discretionary"

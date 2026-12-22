@@ -409,6 +409,7 @@ def scan_market(
         near_match_chart_limit,
         chart_workers=chart_workers,
     )
+    apply_watchlist_changes(payload, previous_results_path)
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
@@ -419,7 +420,6 @@ def scan_market(
             [item.symbol for item in universe if item.market == "US stock" and item.symbol in exness_symbols
              and (isinstance(downloaded.get(item.yahoo_symbol), Exception) or not downloaded.get(item.yahoo_symbol))],
         )
-    apply_watchlist_changes(payload, previous_results_path)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
     write_html_report(results_path, output_dir / "index.html")
@@ -580,6 +580,7 @@ def scan_all_market(
         near_match_chart_limit,
         chart_workers=chart_workers,
     )
+    apply_watchlist_changes(payload, previous_results_path)
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
@@ -590,7 +591,6 @@ def scan_all_market(
             [item.symbol for item in universe if item.market == "US stock" and item.symbol in exness_symbols
              and (isinstance(downloaded.get(item.yahoo_symbol), Exception) or not downloaded.get(item.yahoo_symbol))],
         )
-    apply_watchlist_changes(payload, previous_results_path)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
     write_html_report(results_path, output_dir / "index.html")

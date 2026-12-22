@@ -214,7 +214,7 @@ def attach_rrg_references(
     payload: dict, output_dir: str | Path, timeframe: str = "D1", exness_catalog: dict | None = None,
 ) -> dict:
     stock_symbols: dict[str, set[str]] = defaultdict(set)
-    for row in payload.get("candidates", []) + payload.get("rejected", []):
+    for row in payload.get("candidates", []) + payload.get("rejected", []) + payload.get("watchlist_dropped", []):
         if row.get("market") in BENCHMARKS:
             stock_symbols[row["market"]].add(row["symbol"].upper())
     stock_sectors = stock_sector_memberships(stock_symbols)
