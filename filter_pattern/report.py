@@ -480,7 +480,17 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         candidates + payload.get("rejected", [])
     )
     data_errors_by_market = payload.get("data_errors_by_market") or _data_errors_by_market(payload.get("rejected", []))
-    markets = sorted(scanned_by_market)
+    timeframe = str(payload.get("timeframe") or payload.get("config", {}).get("timeframe", "D1"))
+    card_rows = candidates + near_matches + all_review_setups + trigger_warnings + not_configured + dropped
+    sector_quadrants = None
+    if timeframe == "D1":
+        charts = payload.get("sector_rrg") or {}
+        sector_quadrants = {
+            (market, item["sector"]): item["quadrant"]
+            for market in BENCHMARKS
+            for item in _sector_rrg_items(charts.get(market, {}) if isinstance(charts, dict) and isinstance(charts.get(market), dict) else {})
+        }
+    markets = sorted(set(scanned_by_market) | ({row["market"] for row in card_rows if _stock_sector(row)} if timeframe == "D1" else set()))
     market_options = "\n".join(f'<option value="{escape(market)}">{escape(market)}</option>' for market in markets)
     technique_options = "\n".join(
         f'<option value="{escape(technique_name)}">{escape(technique_name)}</option>'
@@ -505,15 +515,14 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         for change in _changes_in_rows(candidates, dropped)
     )
 
-    rows = "\n".join(_candidate_card(candidate, output_file.parent) for candidate in candidates)
+    rows = "\n".join(_candidate_card(candidate, output_file.parent, sector_quadrants) for candidate in candidates)
     setup = payload.get("config", {}).get("setup", "all")
-    timeframe = str(payload.get("timeframe") or payload.get("config", {}).get("timeframe", "D1"))
     if not rows:
         rows = (
             f'<section class="empty">No qualified {escape(timeframe)} {escape(str(payload.get("config", {}).get("technique", "vcp")))} '
             f'candidate(s) found.</section>'
         )
-    near_rows = "\n".join(_near_match_card(candidate, output_file.parent) for candidate in near_matches)
+    near_rows = "\n".join(_near_match_card(candidate, output_file.parent, sector_quadrants) for candidate in near_matches)
     if near_rows:
         near_rows = f"""
     <h2>Near Matches</h2>
@@ -521,10 +530,10 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     {near_rows}
 """
     full_review_rows = "\n".join(
-        _review_setup_card(candidate, output_file.parent) for candidate in full_review_setups
+        _review_setup_card(candidate, output_file.parent, sector_quadrants) for candidate in full_review_setups
     )
     compact_review_rows = "\n".join(
-        _compact_review_setup_card(candidate, output_file.parent) for candidate in compact_review_setups
+        _compact_review_setup_card(candidate, output_file.parent, sector_quadrants) for candidate in compact_review_setups
     )
     review_rows = "\n".join(part for part in (full_review_rows, compact_review_rows) if part)
     if review_rows:
@@ -540,14 +549,14 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     <p class="section-note">These rejected, failed, late, or already-triggered structures still have recognizable pattern context. Keep them visible for manual lifecycle review because a setup can rebuild and trigger again.{compact_note}</p>
     {review_rows}
 """
-    warning_rows = "\n".join(_trigger_warning_card(item, output_file.parent) for item in trigger_warnings)
+    warning_rows = "\n".join(_trigger_warning_card(item, output_file.parent, sector_quadrants) for item in trigger_warnings)
     if warning_rows:
         warning_rows = f"""
     <h2>Near Break / Trigger Warnings</h2>
     <p class="section-note">Symbols whose current price is close to the trigger/pivot, or whose setup has just triggered. Strict-failed rows remain manual-review only.</p>
     {warning_rows}
 """
-    not_configured_rows = "\n".join(_not_configured_card(item) for item in not_configured)
+    not_configured_rows = "\n".join(_not_configured_card(item, sector_quadrants) for item in not_configured)
     if not_configured_rows:
         not_configured_rows = f"""
     <h2>Not Configured</h2>
@@ -555,7 +564,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     {not_configured_rows}
 """
     coverage_rows = _coverage_section(scanned_by_market, data_errors_by_market, payload.get("exness_stocks") if timeframe == "D1" else None)
-    dropped_rows = "\n".join(_dropped_card(item) for item in dropped)
+    dropped_rows = "\n".join(_dropped_card(item, sector_quadrants) for item in dropped)
     if dropped_rows:
         dropped_rows = f"""
     <h2>Dropped Since Last Run</h2>
@@ -583,7 +592,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         payload.get("sector_rrg", {}),
         candidates + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
         markets,
-        all_rows=candidates + payload.get("rejected", []) + near_matches + all_review_setups + trigger_warnings + not_configured + dropped,
+        all_rows=None if timeframe == "D1" else card_rows + payload.get("rejected", []),
         stock_rrg_by_market=stock_rrg_by_market,
     )
     rrg_overview = _rrg_market_overview_section(payload, rrg_rows, separate_stock_charts=timeframe == "D1")
@@ -1220,7 +1229,21 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       color: #4338ca;
       border: 1px solid #e0e7ff;
     }}
+    .card-head > div:first-child {{ min-width: 0; max-width: 100%; }}
     .symbol .badge {{ margin: 0; }}
+    .badge.sector-badge {{
+      cursor: pointer;
+      height: auto;
+      min-height: 22px;
+      max-width: 100%;
+      flex-wrap: wrap;
+      overflow-wrap: anywhere;
+      gap: 3px;
+      font-family: inherit;
+      text-align: left;
+    }}
+    .sector-badge:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+    .sector-badge .sector-quadrant-badge {{ height: auto; padding: 0 4px; }}
     .badge.near-badge {{ background: #fffbeb; color: var(--warn); border-color: #fde68a; }}
     .badge.warning-badge {{ background: #fef3c7; color: #92400e; border-color: #fcd34d; }}
     .badge.triggered {{ background: #dcfce7; color: var(--good); border-color: #bbf7d0; }}
@@ -2104,7 +2127,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         const selectedOption = sectorFilter?.selectedOptions?.[0];
         const optionCount = Number(selectedOption?.dataset.stockCount || '0');
         const seriesCount = Number(seriesEl?.dataset.stockCount || '0');
-        const totalStocks = Math.max(optionCount, seriesCount, shownStockCount);
+        const totalStocks = { "optionCount" if timeframe == "D1" else "Math.max(optionCount, seriesCount, shownStockCount)" };
         const counts = document.createElement('span');
         counts.className = 'sector-status-counts';
         counts.textContent = `${{totalStocks}} ${{totalStocks === 1 ? 'stock' : 'stocks'}} in this sector · ${{shownStockCount}} shown`;
@@ -2231,11 +2254,20 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     }});
     sectorFilter?.addEventListener('change', applyFilters);
     for (const control of sectorActions) {{
-      const selectSector = () => {{
+      const selectSector = (event) => {{
         if (!sectorFilter) {{
           return;
         }}
         const action = control.dataset.sectorAction || 'all';
+        if (control.classList.contains('sector-badge')) {{
+          event.preventDefault();
+          event.stopPropagation();
+          marketFilter.value = action.split('|')[1];
+          sectorFilter.value = action;
+          applyFilters();
+          sectorStatusCard?.scrollIntoView({{block: 'center', behavior: 'smooth'}});
+          return;
+        }}
         sectorFilter.value = sectorFilter.value === action ? 'all' : action;
         if (control.classList.contains('sector-series')) {{
           showSectorTooltip(control);
@@ -2834,11 +2866,14 @@ def _rrg_reference_panel(item: dict) -> str:
         return ""
     confidence = rrg.get("confidence") or {}
     intent = rrg.get("stock_intent") or {}
+    benchmark = str(rrg.get("benchmark") or "-")
+    if item.get("market") in BENCHMARKS and item.get("timeframe", "D1") == "D1" and rrg.get("sector"):
+        benchmark = f'{rrg["sector"]} vs {benchmark}'
     return f"""
       <div class="rrg-reference">
         <div class="reasons">RRG Confidence: {escape(str(confidence.get("label") or "RRG Reference"))}</div>
         <div class="metrics">
-          <div class="metric"><span>Benchmark</span><strong>{escape(str(rrg.get("benchmark") or "-"))}</strong></div>
+          <div class="metric"><span>Benchmark</span><strong>{escape(benchmark)}</strong></div>
           <div class="metric"><span>Quadrant</span><strong>{escape(str(intent.get("quadrant") or "-"))}</strong></div>
           <div class="metric"><span>Head dx</span><strong>{escape(_fmt(intent.get("dx1")))}</strong></div>
           <div class="metric"><span>Head dy</span><strong>{escape(_fmt(intent.get("dy1")))}</strong></div>
@@ -2892,12 +2927,34 @@ def _sector_attribute(row: dict) -> str:
     return f' data-sector="{escape(sector)}"' if sector else ""
 
 
-def _sector_text(row: dict) -> str:
-    sector = _stock_sector(row)
+def _sector_text(row: dict, sector_quadrants: dict | None = None) -> str:
+    sector = _stock_sector(row) if sector_quadrants is None else ""
     return f" · {escape(sector)}" if sector else ""
 
 
-def _candidate_card(candidate: dict, report_dir: Path) -> str:
+def _sector_search_text(row: dict, sector_quadrants: dict | None) -> str:
+    sector = _stock_sector(row) if sector_quadrants is not None else ""
+    return f" {escape(sector)}" if sector else ""
+
+
+def _sector_badge(row: dict, sector_quadrants: dict | None) -> str:
+    sector = _stock_sector(row)
+    if not sector or sector_quadrants is None:
+        return ""
+    market = row["market"]
+    quadrant = sector_quadrants.get((market, sector))
+    quadrant_html = (
+        f' · <span class="sector-quadrant-badge quadrant-{quadrant.lower()}">{quadrant.title()}</span>'
+        if quadrant else ""
+    )
+    return (
+        f' <button type="button" class="badge sector-badge" '
+        f'data-sector-action="sector|{escape(market)}|{escape(sector)}" '
+        f'aria-label="Show {escape(sector)} in {escape(market)}">{escape(sector)}{quadrant_html}</button>'
+    )
+
+
+def _candidate_card(candidate: dict, report_dir: Path, sector_quadrants: dict | None = None) -> str:
     evidence = candidate["evidence"]
     tv_symbol = candidate["tradingview_symbol"]
     chart_html = _chart_frame_html(candidate, report_dir, f'{candidate["symbol"]} proof chart', "Current Setup Pattern")
@@ -2929,11 +2986,11 @@ def _candidate_card(candidate: dict, report_dir: Path) -> str:
 
     exness_supported = _is_row_exness_supported(candidate)
 
-    return f"""<article class="result-card" data-filterable="true" data-status="qualified" data-symbol="{escape(candidate["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(candidate["market"])}"{_sector_attribute(candidate)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(change)}" data-score="{escape(str(evidence.get("score", 0)))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(candidate["symbol"] + " " + candidate["tradingview_symbol"] + " " + candidate["market"] + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " " + change + " " + ("exness" if exness_supported else ""))}">
+    return f"""<article class="result-card" data-filterable="true" data-status="qualified" data-symbol="{escape(candidate["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(candidate["market"])}"{_sector_attribute(candidate)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(change)}" data-score="{escape(str(evidence.get("score", 0)))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(candidate["symbol"] + " " + candidate["tradingview_symbol"] + " " + candidate["market"] + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " " + change + " " + ("exness" if exness_supported else ""))}{_sector_search_text(candidate, sector_quadrants)}">
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(candidate["symbol"])} <span class="badge">{escape(display_setup)}</span>{direction_badge}<span class="badge {status_class}">{escape(status)}</span>{change_badge}{_exness_badge(exness_supported)}</div>
-      <div class="meta">{escape(candidate["market"])}{_sector_text(candidate)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)}{previous_text} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
+      <div class="symbol">{escape(candidate["symbol"])}{_sector_badge(candidate, sector_quadrants)} <span class="badge">{escape(display_setup)}</span>{direction_badge}<span class="badge {status_class}">{escape(status)}</span>{change_badge}{_exness_badge(exness_supported)}</div>
+      <div class="meta">{escape(candidate["market"])}{_sector_text(candidate, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)}{previous_text} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
     </div>
     <div class="score">{escape(str(evidence.get("score", 0)))}</div>
   </div>
@@ -3034,7 +3091,7 @@ def _direction_authority_html(item: dict) -> str:
       </div>"""
 
 
-def _near_match_card(candidate: dict, report_dir: Path) -> str:
+def _near_match_card(candidate: dict, report_dir: Path, sector_quadrants: dict | None = None) -> str:
     evidence = candidate["evidence"]
     tv_symbol = candidate["tradingview_symbol"]
     tv_url = f"https://www.tradingview.com/chart/?symbol={quote(tv_symbol)}"
@@ -3057,11 +3114,11 @@ def _near_match_card(candidate: dict, report_dir: Path) -> str:
 
     exness_supported = _is_row_exness_supported(candidate)
 
-    return f"""<article class="near result-card" data-filterable="true" data-status="near" data-symbol="{escape(candidate["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(candidate["market"])}"{_sector_attribute(candidate)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(change)}" data-score="{escape(str(evidence.get("score", 0)))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(candidate["symbol"] + " " + candidate["tradingview_symbol"] + " " + candidate["market"] + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " " + change + " " + ("exness" if exness_supported else ""))}">
+    return f"""<article class="near result-card" data-filterable="true" data-status="near" data-symbol="{escape(candidate["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(candidate["market"])}"{_sector_attribute(candidate)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(change)}" data-score="{escape(str(evidence.get("score", 0)))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(candidate["symbol"] + " " + candidate["tradingview_symbol"] + " " + candidate["market"] + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " " + change + " " + ("exness" if exness_supported else ""))}{_sector_search_text(candidate, sector_quadrants)}">
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(candidate["symbol"])} <span class="badge near-badge">Near</span><span class="badge">{escape(display_setup)}</span>{_exness_badge(exness_supported)}</div>
-      <div class="meta">{escape(candidate["market"])}{_sector_text(candidate)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
+      <div class="symbol">{escape(candidate["symbol"])}{_sector_badge(candidate, sector_quadrants)} <span class="badge near-badge">Near</span><span class="badge">{escape(display_setup)}</span>{_exness_badge(exness_supported)}</div>
+      <div class="meta">{escape(candidate["market"])}{_sector_text(candidate, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
     </div>
     <div class="score">{score}</div>
   </div>
@@ -3084,7 +3141,7 @@ def _near_match_card(candidate: dict, report_dir: Path) -> str:
 </article>"""
 
 
-def _review_setup_card(candidate: dict, report_dir: Path) -> str:
+def _review_setup_card(candidate: dict, report_dir: Path, sector_quadrants: dict | None = None) -> str:
     evidence = candidate["evidence"]
     tv_symbol = candidate["tradingview_symbol"]
     tv_url = f"https://www.tradingview.com/chart/?symbol={quote(tv_symbol)}"
@@ -3105,13 +3162,13 @@ def _review_setup_card(candidate: dict, report_dir: Path) -> str:
     direction_authority = _direction_authority_html(candidate)
     rrg_reference = _rrg_reference_panel(candidate)
     exness_supported = _is_row_exness_supported(candidate)
-    filter_attributes = _review_setup_filter_attributes(candidate)
+    filter_attributes = _review_setup_filter_attributes(candidate, sector_quadrants)
 
     return f"""<article class="near result-card" {filter_attributes}>
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(candidate["symbol"])} <span class="badge near-badge">Review</span><span class="badge">{escape(display_setup)}</span><span class="badge">{escape(status)}</span>{_exness_badge(exness_supported)}</div>
-      <div class="meta">{escape(candidate["market"])}{_sector_text(candidate)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
+      <div class="symbol">{escape(candidate["symbol"])}{_sector_badge(candidate, sector_quadrants)} <span class="badge near-badge">Review</span><span class="badge">{escape(display_setup)}</span><span class="badge">{escape(status)}</span>{_exness_badge(exness_supported)}</div>
+      <div class="meta">{escape(candidate["market"])}{_sector_text(candidate, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
     </div>
     <div class="score">{score}</div>
   </div>
@@ -3136,7 +3193,7 @@ def _review_setup_card(candidate: dict, report_dir: Path) -> str:
 </article>"""
 
 
-def _review_setup_filter_attributes(candidate: dict) -> str:
+def _review_setup_filter_attributes(candidate: dict, sector_quadrants: dict | None = None) -> str:
     evidence = candidate.get("evidence", {})
     symbol = str(candidate.get("symbol", ""))
     tradingview_symbol = str(candidate.get("tradingview_symbol", ""))
@@ -3169,11 +3226,11 @@ def _review_setup_filter_attributes(candidate: dict) -> str:
         f'data-technique="{escape(technique)}" data-setup="{escape(setup)}" '
         f'data-direction="{escape(direction)}"{_sector_attribute(candidate)} data-ema-side="{escape(ema_side)}" '
         f'data-change="{escape(change)}" data-score="{escape(str(evidence.get("score", 0)))}" '
-        f'data-exness="{str(exness_supported).lower()}" data-symbols="{escape(search_terms)}"'
+        f'data-exness="{str(exness_supported).lower()}" data-symbols="{escape(search_terms)}{_sector_search_text(candidate, sector_quadrants)}"'
     )
 
 
-def _compact_review_setup_card(candidate: dict, report_dir: Path) -> str:
+def _compact_review_setup_card(candidate: dict, report_dir: Path, sector_quadrants: dict | None = None) -> str:
     evidence = candidate.get("evidence", {})
     symbol = str(candidate.get("symbol", ""))
     tradingview_symbol = str(candidate.get("tradingview_symbol", ""))
@@ -3190,13 +3247,13 @@ def _compact_review_setup_card(candidate: dict, report_dir: Path) -> str:
     chart_preview = _compact_review_charts(candidate, report_dir)
     chart_links = _compact_review_chart_links(candidate, report_dir)
     review_details = _compact_review_details(candidate, report_dir)
-    filter_attributes = _review_setup_filter_attributes(candidate)
+    filter_attributes = _review_setup_filter_attributes(candidate, sector_quadrants)
 
     return f"""<article class="near result-card compact-review" {filter_attributes}>
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(symbol)} <span class="badge near-badge">Review</span><span class="badge">{escape(display_setup)}</span><span class="badge">{escape(status)}</span>{_exness_badge(exness_supported)}</div>
-      <div class="meta">{escape(market)}{_sector_text(candidate)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tradingview_symbol)}</a></div>
+      <div class="symbol">{escape(symbol)}{_sector_badge(candidate, sector_quadrants)} <span class="badge near-badge">Review</span><span class="badge">{escape(display_setup)}</span><span class="badge">{escape(status)}</span>{_exness_badge(exness_supported)}</div>
+      <div class="meta">{escape(market)}{_sector_text(candidate, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(candidate)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tradingview_symbol)}</a></div>
     </div>
     <div class="score">{escape(_fmt(candidate.get("review_score")))}</div>
   </div>
@@ -3279,7 +3336,7 @@ def _compact_review_chart_links(item: dict, report_dir: Path) -> str:
     return f'<div class="compact-review-links">{"".join(links)}</div>'
 
 
-def _trigger_warning_card(item: dict, report_dir: Path) -> str:
+def _trigger_warning_card(item: dict, report_dir: Path, sector_quadrants: dict | None = None) -> str:
     evidence = item["evidence"]
     warning = item.get("trigger_warning", {})
     tv_symbol = item["tradingview_symbol"]
@@ -3309,11 +3366,11 @@ def _trigger_warning_card(item: dict, report_dir: Path) -> str:
         failure_html = f"""
     <div class="reasons failures">Strict warning:</div>
     <ul class="failures">{failures}</ul>"""
-    return f"""<article class="near result-card" data-filterable="true" data-status="warning" data-symbol="{escape(item["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(item["market"])}"{_sector_attribute(item)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(str(item.get("watchlist_change", "")))}" data-score="{escape(str(evidence.get("score", 0)))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(item["symbol"] + " " + item["tradingview_symbol"] + " " + item["market"] + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " warning near break triggered " + ("exness" if exness_supported else ""))}">
+    return f"""<article class="near result-card" data-filterable="true" data-status="warning" data-symbol="{escape(item["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(item["market"])}"{_sector_attribute(item)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(str(item.get("watchlist_change", "")))}" data-score="{escape(str(evidence.get("score", 0)))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(item["symbol"] + " " + item["tradingview_symbol"] + " " + item["market"] + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " warning near break triggered " + ("exness" if exness_supported else ""))}{_sector_search_text(item, sector_quadrants)}">
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(item["symbol"])} <span class="badge warning-badge">{escape(warning_label)}</span><span class="badge">{escape(display_setup)}</span>{_exness_badge(exness_supported)}</div>
-      <div class="meta">{escape(item["market"])}{_sector_text(item)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(item)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
+      <div class="symbol">{escape(item["symbol"])}{_sector_badge(item, sector_quadrants)} <span class="badge warning-badge">{escape(warning_label)}</span><span class="badge">{escape(display_setup)}</span>{_exness_badge(exness_supported)}</div>
+      <div class="meta">{escape(item["market"])}{_sector_text(item, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)}{_data_as_of_text(item)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
     </div>
     <div class="score">{score}</div>
   </div>
@@ -3337,7 +3394,7 @@ def _trigger_warning_card(item: dict, report_dir: Path) -> str:
 </article>"""
 
 
-def _not_configured_card(item: dict) -> str:
+def _not_configured_card(item: dict, sector_quadrants: dict | None = None) -> str:
     evidence = item.get("evidence", {})
     tv_symbol = item["tradingview_symbol"]
     tv_url = f"https://www.tradingview.com/chart/?symbol={quote(tv_symbol)}"
@@ -3349,11 +3406,11 @@ def _not_configured_card(item: dict) -> str:
 
     exness_supported = _is_row_exness_supported(item)
 
-    return f"""<article class="near result-card" data-filterable="true" data-status="not_configured" data-symbol="{escape(item["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(item["market"])}"{_sector_attribute(item)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="" data-ema-side="{escape(ema_side)}" data-score="0" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(item["symbol"] + " " + item["tradingview_symbol"] + " " + item["market"] + " " + timeframe + " " + technique + " " + setup + " " + ("exness" if exness_supported else ""))}">
+    return f"""<article class="near result-card" data-filterable="true" data-status="not_configured" data-symbol="{escape(item["symbol"])}" data-timeframe="{escape(timeframe)}" data-market="{escape(item["market"])}"{_sector_attribute(item)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="" data-ema-side="{escape(ema_side)}" data-score="0" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(item["symbol"] + " " + item["tradingview_symbol"] + " " + item["market"] + " " + timeframe + " " + technique + " " + setup + " " + ("exness" if exness_supported else ""))}{_sector_search_text(item, sector_quadrants)}">
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(item["symbol"])} <span class="badge near-badge">Not Configured</span></div>
-      <div class="meta">{escape(item["market"])}{_sector_text(item)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
+      <div class="symbol">{escape(item["symbol"])}{_sector_badge(item, sector_quadrants)} <span class="badge near-badge">Not Configured</span></div>
+      <div class="meta">{escape(item["market"])}{_sector_text(item, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
     </div>
     <div class="score">Setup {escape(setup.upper())}</div>
   </div>
@@ -3409,7 +3466,7 @@ def _changes_in_rows(candidates: list[dict], dropped: list[dict]) -> list[str]:
     return [change for change in preferred if change in present]
 
 
-def _dropped_card(item: dict) -> str:
+def _dropped_card(item: dict, sector_quadrants: dict | None = None) -> str:
     tv_symbol = str(item.get("tradingview_symbol", ""))
     tv_url = f"https://www.tradingview.com/chart/?symbol={quote(tv_symbol)}"
     technique = str(item.get("technique", ""))
@@ -3424,11 +3481,11 @@ def _dropped_card(item: dict) -> str:
     score = _fmt(item.get("previous_score"))
     status = str(item.get("previous_status") or "n/a")
     change = str(item.get("watchlist_change", "DROPPED"))
-    return f"""<article class="near result-card" data-filterable="true" data-status="dropped" data-symbol="{escape(symbol)}" data-timeframe="{escape(timeframe)}" data-market="{escape(market)}"{_sector_attribute(item)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(change)}" data-score="{escape(str(item.get("previous_score") or 0))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(symbol + " " + tv_symbol + " " + market + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " DROPPED " + ("exness" if exness_supported else ""))}">
+    return f"""<article class="near result-card" data-filterable="true" data-status="dropped" data-symbol="{escape(symbol)}" data-timeframe="{escape(timeframe)}" data-market="{escape(market)}"{_sector_attribute(item)} data-technique="{escape(technique)}" data-setup="{escape(setup)}" data-direction="{escape(direction)}" data-ema-side="{escape(ema_side)}" data-change="{escape(change)}" data-score="{escape(str(item.get("previous_score") or 0))}" data-exness="{str(exness_supported).lower()}" data-symbols="{escape(symbol + " " + tv_symbol + " " + market + " " + timeframe + " " + technique + " " + setup + " " + display_setup + " " + direction + " DROPPED " + ("exness" if exness_supported else ""))}{_sector_search_text(item, sector_quadrants)}">
   <div class="card-head">
     <div>
-      <div class="symbol">{escape(symbol)} <span class="badge">{escape(display_setup)}</span>{_change_badge(change)}{_exness_badge(exness_supported)}</div>
-      <div class="meta">{escape(market)}{_sector_text(item)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
+      <div class="symbol">{escape(symbol)}{_sector_badge(item, sector_quadrants)} <span class="badge">{escape(display_setup)}</span>{_change_badge(change)}{_exness_badge(exness_supported)}</div>
+      <div class="meta">{escape(market)}{_sector_text(item, sector_quadrants)} · {escape(timeframe)} · {escape(technique)} / {escape(setup)} · <a href="{tv_url}" target="_blank" rel="noreferrer">{escape(tv_symbol)}</a></div>
     </div>
     <div class="score">{score}</div>
   </div>
@@ -4001,6 +4058,62 @@ def _sector_rrg_chart_html(items: list[dict], market: str, title: str, subtitle:
 """
 
 
+def _sector_rrg_items(chart: dict) -> list[dict]:
+    raw_sectors = chart.get("sectors")
+    sectors = [item for item in raw_sectors if isinstance(item, dict)] if isinstance(raw_sectors, list) else []
+
+    items: list[dict] = []
+    for index, item in enumerate(sectors, start=1):
+        sector_name = str(item.get("sector") or "").strip()
+        raw_series = item.get("series")
+        if not sector_name or not isinstance(raw_series, list):
+            continue
+        series: list[tuple[float, float]] = []
+        latest_date = ""
+        for point in raw_series:
+            if not isinstance(point, dict):
+                continue
+            x_num = _numeric(point.get("x"))
+            y_num = _numeric(point.get("y"))
+            if x_num is not None and y_num is not None and math.isfinite(x_num) and math.isfinite(y_num):
+                series.append((x_num, y_num))
+                if point.get("date"):
+                    latest_date = str(point["date"])
+        if not series:
+            continue
+        quadrant = str(item.get("quadrant") or "").upper()
+        if quadrant not in _SECTOR_TABLE_QUADRANT_ORDER:
+            x_latest, y_latest = series[-1]
+            if x_latest >= 100 and y_latest >= 100:
+                quadrant = "LEADING"
+            elif x_latest < 100 and y_latest >= 100:
+                quadrant = "IMPROVING"
+            elif x_latest >= 100 and y_latest < 100:
+                quadrant = "WEAKENING"
+            else:
+                quadrant = "LAGGING"
+        raw_count = item.get("stock_count")
+        try:
+            rrg_count = int(raw_count) if raw_count is not None else 0
+        except (TypeError, ValueError):
+            rrg_count = 0
+        stock_count = rrg_count
+        items.append(
+            {
+                "symbol": str(index),
+                "sector": sector_name,
+                "quadrant": quadrant,
+                "x": series[-1][0],
+                "y": series[-1][1],
+                "series": series,
+                "latest_date": latest_date,
+                "stock_count": stock_count,
+                "move": _sector_rrg_move_phrase(quadrant, series),
+            }
+        )
+    return items
+
+
 def _sector_report_controls(
     charts: dict, rows: list[dict], markets: list[str], all_rows: list[dict] | None = None,
     *, stock_rrg_by_market: dict[str, list[dict]] | None = None,
@@ -4024,58 +4137,9 @@ def _sector_report_controls(
     for market in sorted(stock_markets.intersection(BENCHMARKS)):
         raw_chart = charts.get(market)
         chart = raw_chart if isinstance(raw_chart, dict) else {}
-        raw_sectors = chart.get("sectors")
-        sectors = [item for item in raw_sectors if isinstance(item, dict)] if isinstance(raw_sectors, list) else []
-
-        items: list[dict] = []
-        for index, item in enumerate(sectors, start=1):
-            sector_name = str(item.get("sector") or "").strip()
-            raw_series = item.get("series")
-            if not sector_name or not isinstance(raw_series, list):
-                continue
-            series: list[tuple[float, float]] = []
-            latest_date = ""
-            for point in raw_series:
-                if not isinstance(point, dict):
-                    continue
-                x_num = _numeric(point.get("x"))
-                y_num = _numeric(point.get("y"))
-                if x_num is not None and y_num is not None and math.isfinite(x_num) and math.isfinite(y_num):
-                    series.append((x_num, y_num))
-                    if point.get("date"):
-                        latest_date = str(point["date"])
-            if not series:
-                continue
-            quadrant = str(item.get("quadrant") or "").upper()
-            if quadrant not in _SECTOR_TABLE_QUADRANT_ORDER:
-                x_latest, y_latest = series[-1]
-                if x_latest >= 100 and y_latest >= 100:
-                    quadrant = "LEADING"
-                elif x_latest < 100 and y_latest >= 100:
-                    quadrant = "IMPROVING"
-                elif x_latest >= 100 and y_latest < 100:
-                    quadrant = "WEAKENING"
-                else:
-                    quadrant = "LAGGING"
-            raw_count = item.get("stock_count")
-            try:
-                rrg_count = int(raw_count) if raw_count is not None else 0
-            except (TypeError, ValueError):
-                rrg_count = 0
-            stock_count = max(len(symbol_counts.get((market, sector_name), set())), rrg_count)
-            items.append(
-                {
-                    "symbol": str(index),
-                    "sector": sector_name,
-                    "quadrant": quadrant,
-                    "x": series[-1][0],
-                    "y": series[-1][1],
-                    "series": series,
-                    "latest_date": latest_date,
-                    "stock_count": stock_count,
-                    "move": _sector_rrg_move_phrase(quadrant, series),
-                }
-            )
+        items = _sector_rrg_items(chart)
+        for item in items:
+            item["stock_count"] = max(len(symbol_counts.get((market, item["sector"]), set())), item["stock_count"])
 
         names = sectors_by_market[market] | {item["sector"] for item in items}
         options = [

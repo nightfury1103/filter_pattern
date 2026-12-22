@@ -47,7 +47,7 @@ def _exness_sector_members(constituents: list[dict], catalog: dict) -> list[dict
     known = {row["Symbol"].replace("-", ".") for row in constituents}
     extra = []
     for stock in catalog["stocks"]:
-        sector = sector_by_industry.get(stock["industry"].lower())
+        sector = sector_by_industry.get(stock.get("industry", "").lower())
         if sector and stock["symbol"] not in known:
             extra.append({"Symbol": stock["symbol"], "GICS Sector": sector})
     return constituents + extra

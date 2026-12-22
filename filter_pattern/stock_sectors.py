@@ -13,22 +13,32 @@ BENCHMARKS = {
 UNCLASSIFIED = "Unclassified"
 
 
-def assign_stock_sectors(payload: dict, memberships: dict[str, dict[str, str]]) -> None:
+def assign_stock_sectors(
+    payload: dict, memberships: dict[str, dict[str, str]], catalogue_sectors: dict[str, str] | None = None,
+) -> None:
     for bucket in ("candidates", "rejected", "near_matches", "review_setups", "trigger_warnings", "watchlist_dropped"):
         for row in payload.get(bucket, []):
             market = row.get("market")
             if market in BENCHMARKS:
                 symbol = row["symbol"].upper().replace("-", ".").replace("/", ".")
                 sector = memberships.get(market, {}).get(symbol)
-                row["sector"] = sector or row.get("sector") or UNCLASSIFIED
+                index_sector = sector or row.get("sector_index_sector", row.get("sector")) or UNCLASSIFIED
+                fallback = (catalogue_sectors or {}).get(symbol) if market == "US stock" else None
+                row["sector"] = sector or fallback or index_sector
+                if row["sector"] != index_sector:
+                    # Catalogue classification is for cards and individual stock RRG.
+                    row["sector_index_sector"] = index_sector
+                else:
+                    row.pop("sector_index_sector", None)
 
 
 def sector_return_totals(universe, downloaded: dict, payload: dict) -> dict:
     """Keep sums and counts so shard results can be merged without changing weights."""
     sectors = {
-        (row["market"], row["symbol"]): row["sector"]
+        (row["market"], row["symbol"]): row.get("sector_index_sector", row.get("sector"))
         for row in payload.get("candidates", []) + payload.get("rejected", [])
-        if row.get("sector") and row["sector"] != UNCLASSIFIED
+        if row.get("sector_index_sector", row.get("sector"))
+        and row.get("sector_index_sector", row.get("sector")) != UNCLASSIFIED
     }
     totals = {}
     for item in universe:

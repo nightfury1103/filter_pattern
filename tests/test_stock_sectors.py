@@ -1,10 +1,14 @@
 from datetime import datetime, timedelta
 import json
 import re
+from pathlib import Path
+
+from bs4 import BeautifulSoup
 
 import pytest
 
 from filter_pattern import report, rrg_dashboard
+from filter_pattern.exness_catalog import parse_exness_stocks
 from filter_pattern.models import Candle
 from filter_pattern.report import result_payload, write_combined_outputs
 from filter_pattern.stock_sectors import sector_return_totals, sector_rrg
@@ -53,7 +57,7 @@ def test_sector_assignment_reuses_market_membership_even_without_rrg_points(tmp_
     crypto = _row("BTCUSDT", "Crypto")
     payload = {"candidates": [us, crypto], "rejected": [vn, unknown], "review_setups": [dict(vn)]}
 
-    rrg_dashboard.attach_rrg_references(payload, tmp_path)
+    rrg_dashboard.attach_rrg_references(payload, tmp_path, exness_catalog={"stocks": []})
 
     assert us["sector"] == "Health Care"
     assert vn["sector"] == payload["review_setups"][0]["sector"] == "Food & Beverage"
@@ -275,3 +279,81 @@ def test_sector_report_controls_degrade_gracefully_on_single_point_or_bad_data()
     assert 'id="sectorFilter"' in empty_ctrl
     assert empty_charts == ""
     assert 'id="sectorStatusCard"' in empty_status
+
+
+def test_catalogue_classification_preserves_sector_index_membership(tmp_path, monkeypatch):
+    snapshot = json.loads((Path(__file__).parent / "fixtures/exness_stocks_article.json").read_text())
+    catalogue = {"stocks": parse_exness_stocks(snapshot["article"]["body"])}
+    monkeypatch.setattr(rrg_dashboard, "_safe_load_sp500_constituents", lambda: [
+        {"Symbol": "META", "GICS Sector": "Communication Services"},
+    ])
+    seen = {}
+    def fake_references(symbols, sectors):
+        seen.update(sectors)
+        return {}
+
+    monkeypatch.setattr(rrg_dashboard, "_usstock_rrg_references", fake_references)
+    adrs = "BABA BEKE BIDU BILI EDU FUTU JD LI NIO NTES PDD SPCX TAL TME TSM VIPS XPEV YUMC ZTO".split()
+    market = "US stock"
+    rows = [_row("META", market, "Communication Services")] + [_row(symbol, market) for symbol in adrs]
+    dates = _sessions()
+    universe = [UniverseSymbol(row["symbol"], market, row["symbol"], row["symbol"]) for row in rows]
+    downloaded = {
+        item.symbol: [
+            Candle(when, 1, 1, 1, 100 * (1 + (index + 1) * 0.001) ** day, 1)
+            for day, when in enumerate(dates)
+        ]
+        for index, item in enumerate(universe)
+    }
+    baseline = sector_return_totals(universe[:1], downloaded, {"candidates": rows[:1]})
+    payload = {"candidates": rows}
+    rrg_dashboard.attach_rrg_references(payload, tmp_path, exness_catalog=catalogue)
+
+    sectors = {row["symbol"]: row["sector"] for row in rows}
+    assert sectors["META"] == "Communication Services"
+    assert sectors["BABA"] == "Consumer Discretionary"
+    assert sectors["TSM"] == "Information Technology"
+    assert all(sectors[symbol] != "Unclassified" for symbol in adrs)
+    assert all(seen[symbol] == sector for symbol, sector in sectors.items())
+    totals = sector_return_totals(universe, downloaded, payload)
+    assert totals == baseline
+    assert sector_rrg([totals], _benchmark(dates)) == sector_rrg([baseline], _benchmark(dates))
+    assert sector_rrg([totals], _benchmark(dates))[market]["sectors"]
+
+
+def test_d1_stock_sector_badges_search_counts_and_nonstock_cards(tmp_path):
+    us = _row("JPM", "US stock", "Financials")
+    us["rrg"] = {"sector": "Financials", "benchmark": "XLF"}
+    vn = _row("VCB", "Vietnam stock", "Financials")
+    missing = _row("TSM", "US stock", "Information Technology")
+    crypto = _row("BTCUSDT", "Crypto", "Financials")
+    rejected = _row("GS", "US stock", "Financials")
+    rejected["evidence"]["status"] = "data_error"
+    payload = result_payload([us, vn, missing, crypto], [rejected], {"timeframe": "D1"})
+    payload["sector_rrg"] = {
+        "US stock": {"sectors": [{"sector": "Financials", "quadrant": "LEADING",
+                                  "stock_count": 10, "series": [{"x": 101, "y": 102}]}]},
+        "Vietnam stock": {"sectors": [{"sector": "Financials", "quadrant": "LAGGING",
+                                       "series": [{"x": 99, "y": 98}]}]},
+    }
+    html = report.write_html_payload(payload, tmp_path / "index.html").read_text()
+    soup = BeautifulSoup(html, "html.parser")
+    for row, quadrant in [(us, "Leading"), (vn, "Lagging"), (missing, "")]:
+        card = soup.select_one(f'article[data-symbol="{row["symbol"]}"]')
+        badge = card.select_one(".symbol button.sector-badge")
+        assert badge["type"] == "button"
+        assert badge["aria-label"] == f'Show {row["sector"]} in {row["market"]}'
+        assert badge["data-sector-action"] == f'sector|{row["market"]}|{row["sector"]}'
+        assert badge.get_text() == row["sector"] + (f" · {quadrant}" if quadrant else "")
+        assert bool(badge.select_one(".sector-quadrant-badge")) == bool(quadrant)
+        assert row["sector"] not in card.select_one(".card-head .meta").get_text()
+        assert row["sector"] in card["data-symbols"]
+    assert "Financials vs XLF" in soup.select_one('article[data-symbol="JPM"]').get_text()
+    assert soup.select_one('option[value="sector|US stock|Financials"]')["data-stock-count"] == "1"
+    assert "const totalStocks = optionCount;" in html
+    assert "marketFilter.value = action.split('|')[1];" in html
+    assert "sectorStatusCard?.scrollIntoView" in html
+    crypto_card = soup.select_one('article[data-symbol="BTCUSDT"]')
+    assert not crypto_card.select_one(".sector-badge")
+    assert "Financials" not in crypto_card["data-symbols"]
+    assert "data-sector" not in crypto_card.attrs

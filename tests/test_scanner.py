@@ -25,9 +25,11 @@ from tests.test_detector import make_flat_series, make_series
 @pytest.fixture(autouse=True)
 def offline_exness_catalog(monkeypatch):
     from filter_pattern.exness import EXNESS_US_STOCKS
-    monkeypatch.setattr(scanner, "load_exness_stocks", lambda: {
+    offline_catalogue = {
         "source": "fallback", "stocks": [{"symbol": symbol} for symbol in sorted(EXNESS_US_STOCKS)],
-    })
+    }
+    monkeypatch.setattr(scanner, "load_exness_stocks", lambda: offline_catalogue)
+    monkeypatch.setattr("filter_pattern.rrg_dashboard.load_exness_stocks", lambda: offline_catalogue)
 
 
 def test_scan_records_missing_symbol_csv_as_rejected_data_error(tmp_path: Path) -> None:
@@ -148,7 +150,7 @@ def test_scan_market_attaches_rrg_reference_after_old_pattern_candidates_are_fou
 
     seen: dict[str, list[str]] = {}
 
-    def fake_attach(payload: dict, output_dir: Path, timeframe: str = "D1") -> dict:
+    def fake_attach(payload: dict, output_dir: Path, timeframe: str = "D1", exness_catalog=None) -> dict:
         seen["symbols"] = [item["symbol"] for item in payload["candidates"]]
         payload["candidates"][0]["rrg"] = {
             "benchmark": "SPY",
@@ -184,7 +186,7 @@ def test_scan_market_passes_all_supported_markets_to_rrg_reference_attachment(tm
 
     seen: dict[str, list[str]] = {}
 
-    def fake_attach(payload: dict, output_dir: Path, timeframe: str = "D1") -> dict:
+    def fake_attach(payload: dict, output_dir: Path, timeframe: str = "D1", exness_catalog=None) -> dict:
         seen["markets"] = sorted({item["market"] for item in payload["candidates"]})
         return payload
 

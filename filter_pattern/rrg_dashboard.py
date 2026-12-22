@@ -210,13 +210,23 @@ def rrg_confidence(intent: dict) -> dict:
     }
 
 
-def attach_rrg_references(payload: dict, output_dir: str | Path, timeframe: str = "D1") -> dict:
+def attach_rrg_references(
+    payload: dict, output_dir: str | Path, timeframe: str = "D1", exness_catalog: dict | None = None,
+) -> dict:
     stock_symbols: dict[str, set[str]] = defaultdict(set)
     for row in payload.get("candidates", []) + payload.get("rejected", []):
         if row.get("market") in BENCHMARKS:
             stock_symbols[row["market"]].add(row["symbol"].upper())
     stock_sectors = stock_sector_memberships(stock_symbols)
-    assign_stock_sectors(payload, stock_sectors)
+    catalogue_sectors = {}
+    if timeframe.upper() == "D1" and "US stock" in stock_sectors:
+        known = stock_sectors["US stock"]
+        if any(symbol.replace("-", ".").replace("/", ".") not in known for symbol in stock_symbols["US stock"]):
+            catalog = exness_catalog if exness_catalog is not None else load_exness_stocks()
+            catalogue_sectors = {row["Symbol"]: row["GICS Sector"] for row in _exness_sector_members([], catalog)}
+    assign_stock_sectors(payload, stock_sectors, catalogue_sectors)
+    if catalogue_sectors:
+        stock_sectors["US stock"] = {**catalogue_sectors, **stock_sectors["US stock"]}
 
     rows = _rrg_reference_rows(payload)
     symbols_by_market: dict[str, set[str]] = defaultdict(set)

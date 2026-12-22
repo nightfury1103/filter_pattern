@@ -409,7 +409,7 @@ def scan_market(
         near_match_chart_limit,
         chart_workers=chart_workers,
     )
-    _attach_rrg_references_if_available(payload, output_dir, active_timeframe)
+    _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
     if exness_catalog is not None:
@@ -580,7 +580,7 @@ def scan_all_market(
         near_match_chart_limit,
         chart_workers=chart_workers,
     )
-    _attach_rrg_references_if_available(payload, output_dir, active_timeframe)
+    _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
     if exness_catalog is not None:
@@ -1234,10 +1234,14 @@ def _attach_chart_path(payload: dict, rejected: list[dict], key: str, chart_path
             break
 
 
-def _attach_rrg_references_if_available(payload: dict, output_dir: Path, timeframe: str) -> dict:
+def _attach_rrg_references_if_available(
+    payload: dict, output_dir: Path, timeframe: str, exness_catalog: dict | None = None,
+) -> dict:
     try:
         from .rrg_dashboard import attach_rrg_references
 
+        if exness_catalog is not None:
+            return attach_rrg_references(payload, output_dir, timeframe, exness_catalog)
         return attach_rrg_references(payload, output_dir, timeframe)
     except Exception as exc:
         payload["rrg_reference"] = {
