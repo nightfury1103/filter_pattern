@@ -156,9 +156,14 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --depth=1 origin refs/heads/data/stockcharts
-          git show FETCH_HEAD:exness_stocks.json > "$RUNNER_TEMP/exness_stocks.json.tmp"
-          mv "$RUNNER_TEMP/exness_stocks.json.tmp" "$RUNNER_TEMP/exness_stocks.json"
-          echo "EXNESS_STOCKS_CACHE=$RUNNER_TEMP/exness_stocks.json" >> "$GITHUB_ENV"
+          if git show FETCH_HEAD:exness_stocks.json > "$RUNNER_TEMP/exness_stocks.json.tmp"; then
+            mv "$RUNNER_TEMP/exness_stocks.json.tmp" "$RUNNER_TEMP/exness_stocks.json"
+            echo "EXNESS_STOCKS_CACHE=$RUNNER_TEMP/exness_stocks.json" >> "$GITHUB_ENV"
+          fi
+          if git show FETCH_HEAD:stockcharts_us_rrg.json > "$RUNNER_TEMP/stockcharts_us_rrg.json.tmp"; then
+            mv "$RUNNER_TEMP/stockcharts_us_rrg.json.tmp" "$RUNNER_TEMP/stockcharts_us_rrg.json"
+            echo "STOCKCHARTS_US_RRG_RELAY=$RUNNER_TEMP/stockcharts_us_rrg.json" >> "$GITHUB_ENV"
+          fi
 
       - name: Scan D1 shard
         shell: bash

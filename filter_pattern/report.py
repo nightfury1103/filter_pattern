@@ -2365,6 +2365,13 @@ def _combined_rrg_reference(payloads: list[dict]) -> dict | None:
     combined["attached_count"] = sum(int(reference.get("attached_count") or 0) for reference in references)
     combined["errors"] = errors
     combined["market_representatives"] = [representatives[key] for key in sorted(representatives)]
+    us_references = [reference for reference in references if "us_live_count" in reference]
+    if us_references:
+        combined["us_live_count"] = sum(reference["us_live_count"] for reference in us_references)
+        combined["us_relay_count"] = sum(reference["us_relay_count"] for reference in us_references)
+        combined["us_missing_symbols"] = sorted({
+            symbol for reference in us_references for symbol in reference["us_missing_symbols"]
+        })
     return combined
 
 

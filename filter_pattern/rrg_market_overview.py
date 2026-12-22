@@ -127,13 +127,21 @@ def _fetch_trail(session: requests.Session, symbol: str) -> tuple[list[dict], di
 
 
 def _fetch_stockcharts(session: requests.Session, symbol: str) -> tuple[dict, list[dict], dict]:
+    payload, trails, diagnostic = _fetch_stockcharts_batch(session, [symbol], _BENCHMARK)
+    return payload, trails.get(symbol, []), diagnostic
+
+
+def _fetch_stockcharts_batch(
+    session: requests.Session, symbols: list[str], benchmark: str,
+) -> tuple[dict, dict[str, list[dict]], dict]:
+    symbol = ",".join(symbols)
     auth = os.getenv("STOCKCHARTS_RRG_AUTH", _DEFAULT_AUTH)
     params = {
         "cmd": "getrrgdata2",
         "auth": auth,
         "f": "json",
         "s": symbol,
-        "b": _BENCHMARK,
+        "b": benchmark,
         "d": str(_REQUEST_DAYS),
         "p": "d",
         "_": str(int(time.time())),
@@ -151,7 +159,15 @@ def _fetch_stockcharts(session: requests.Session, symbol: str) -> tuple[dict, li
                     payload = response.json()
                 except ValueError:
                     raise ValueError("invalid JSON") from None
-                points = _points_from_payload(payload, symbol)
+                trails = {}
+                for member in symbols:
+                    try:
+                        trails[member] = _points_from_payload(payload, member)
+                    except ValueError:
+                        if len(symbols) == 1:
+                            raise
+                if not trails:
+                    raise ValueError("no usable trails")
         except ValueError as exc:
             error = str(exc)
         except requests.RequestException as exc:
@@ -159,11 +175,11 @@ def _fetch_stockcharts(session: requests.Session, symbol: str) -> tuple[dict, li
 
         status = response.status_code if response is not None else None
         diagnostic = {
-            "symbol": symbol, "benchmark": _BENCHMARK, "period": "d",
+            "symbol": symbol, "benchmark": benchmark, "period": "d",
             "http_status": status, "attempts": attempt, "ok": error is None, "error": error,
         }
         if error is None:
-            return payload, points, diagnostic
+            return payload, trails, diagnostic
         excerpt = response.text if response is not None else ""
         excerpt = (excerpt.replace(auth, "[redacted]") if auth else excerpt)[:200]
         diagnostic["body_excerpt"] = excerpt
@@ -173,7 +189,7 @@ def _fetch_stockcharts(session: requests.Session, symbol: str) -> tuple[dict, li
         )
         if attempt < 3:
             time.sleep(2 * attempt)
-    return {}, [], diagnostic
+    return {}, {}, diagnostic
 
 
 def _points_from_payload(payload: object, symbol: str) -> list[dict]:

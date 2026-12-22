@@ -7,7 +7,7 @@ import re
 import time
 from collections.abc import Callable
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from datetime import timedelta
 from html import escape
@@ -20,7 +20,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import requests
-from bs4 import BeautifulSoup
 
 from .chart import render_chart
 from .data import load_config
@@ -31,6 +30,10 @@ from .providers import load_ccxt_ohlcv_many, load_yahoo_ohlcv_many
 from .providers import load_vnstock_ohlcv_many
 from .scanner import _apply_ema_side_guard, _apply_near_trigger_volume_signal, _setups_to_scan
 from .stock_sectors import BENCHMARKS, assign_stock_sectors
+from .stockcharts_us_rrg import (
+    RRG_CHUNK_SIZE, RRG_TAIL_ROWS, SECTOR_ETFS, _exness_sector_members,
+    _load_sp500_constituents, _stockcharts_symbol, load_us_rrg_relay,
+)
 from .universe import get_universe
 
 
@@ -39,27 +42,11 @@ FIALDA_RRG_URL = "https://fwtapi2.fialda.com/api/services/app/RRG/RRGData"
 FIALDA_INITIAL_DATA_URL = "https://fwtapi2.fialda.com/api/services/app/Configuration/GetInitialData"
 FIALDA_ICB_TREE_URL = "https://fwtapi2.fialda.com/api/services/app/ICB/GetIcbTree"
 DEFAULT_STOCKCHARTS_AUTH = "89768844867688448576149"
-RRG_TAIL_ROWS = 10
 RRG_REQUEST_DAYS = 60
-RRG_CHUNK_SIZE = 45
 RRG_PREVIEW_DPI = 72
 RRG_PREVIEW_QUALITY = 64
 FIALDA_SYMBOL_CHUNK_SIZE = 80
 FIALDA_SECTOR_IDS = ("1", "12", "31", "61", "91", "100", "124", "130", "138", "166")
-
-SECTOR_ETFS = {
-    "Communication Services": "XLC",
-    "Consumer Discretionary": "XLY",
-    "Consumer Staples": "XLP",
-    "Energy": "XLE",
-    "Financials": "XLF",
-    "Health Care": "XLV",
-    "Industrials": "XLI",
-    "Information Technology": "XLK",
-    "Materials": "XLB",
-    "Real Estate": "XLRE",
-    "Utilities": "XLU",
-}
 
 QUADRANT_COLORS = {
     "LEADING": "#16a34a",
@@ -138,6 +125,7 @@ class RRGSelection:
     sector_latest: dict
     sector_intent: dict
     rrg_series: list[dict]
+    relay_fetched_at: datetime | None = None
 
 
 def rrg_quadrant(x: float, y: float) -> str:
@@ -283,7 +271,13 @@ def attach_rrg_references(payload: dict, output_dir: str | Path, timeframe: str 
         if not symbols:
             continue
         try:
-            selections.update(fetchers[market](sorted(symbols)))
+            if market == "US stock" and timeframe.upper() == "D1":
+                # Fetch the representative with the cards so a 403 stops all US requests.
+                fetched = fetchers[market](sorted(symbols | {"SPY"}))
+                selections.update({symbol: item for symbol, item in fetched.items() if symbol in symbols})
+                representative_fetchers[market] = lambda _symbols, fetched=fetched: fetched
+            else:
+                selections.update(fetchers[market](sorted(symbols)))
         except Exception as exc:  # RRG is reference-only; never fail the old pattern scan.
             errors.append(f"{market}: {exc}")
 
@@ -317,6 +311,15 @@ def attach_rrg_references(payload: dict, output_dir: str | Path, timeframe: str 
         "errors": errors[:8],
         "note": "RRG is attached as a non-blocking reference. It does not decide whether a pattern stays on the watchlist.",
     }
+    if "US stock" in symbols_by_market:
+        us_symbols = symbols_by_market["US stock"]
+        us_attached = us_symbols & chart_cache.keys()
+        relay_count = sum(selections[symbol].relay_fetched_at is not None for symbol in us_attached)
+        payload["rrg_reference"].update(
+            us_live_count=len(us_attached) - relay_count,
+            us_relay_count=relay_count,
+            us_missing_symbols=sorted(us_symbols - us_attached),
+        )
     return payload
 
 
@@ -936,26 +939,6 @@ def _accepted_stocks_for_sectors(accepted_sectors: list[dict], sp500: list[dict]
     return selections
 
 
-def _exness_sector_members(constituents: list[dict], catalog: dict) -> list[dict]:
-    """Supplement S&P sector mappings for Exness-listed companies outside the index."""
-    sector_by_industry = {sector.lower(): sector for sector in SECTOR_ETFS}
-    sector_by_industry.update({
-        "finance": "Financials",
-        "healthcare": "Health Care",
-        "industrial": "Industrials",
-        "technology": "Information Technology",
-        "telecommunications": "Communication Services",
-        "basic materials": "Materials",
-    })
-    known = {row["Symbol"].replace("-", ".") for row in constituents}
-    extra = []
-    for stock in catalog["stocks"]:
-        sector = sector_by_industry.get(stock["industry"].lower())
-        if sector and stock["symbol"] not in known:
-            extra.append({"Symbol": stock["symbol"], "GICS Sector": sector})
-    return constituents + extra
-
-
 def _filter_exness_supported_us_stocks(
     selections: list[RRGSelection], symbols: set[str] | None = None,
 ) -> list[RRGSelection]:
@@ -1038,17 +1021,37 @@ def _usstock_rrg_references(
         display_by_stockcharts[stockcharts_symbol] = symbol
 
     selections: dict[str, RRGSelection] = {}
+    forbidden = False
     for (sector, benchmark), members in groups.items():
-        combined: dict[str, list[dict]] = {}
+        if forbidden:
+            break
         for index in range(0, len(members), RRG_CHUNK_SIZE):
             chunk = members[index : index + RRG_CHUNK_SIZE]
-            combined.update(_series_from_stockcharts(_fetch_stockcharts_rrg(chunk, benchmark), chunk))
+            try:
+                combined = _series_from_stockcharts(_fetch_stockcharts_rrg(chunk, benchmark), chunk)
+            except requests.HTTPError as exc:
+                if exc.response is not None and exc.response.status_code == 403:
+                    forbidden = True
+                    break
+                continue
+            except (requests.RequestException, ValueError, TypeError, AttributeError, OverflowError):
+                continue
+            for stockcharts_symbol, points in combined.items():
+                symbol = display_by_stockcharts[stockcharts_symbol]
+                selection = _selection_from_points(symbol, sector, benchmark, points)
+                if selection is not None:
+                    selections[symbol] = selection
             time.sleep(0.08)
-        for stockcharts_symbol, points in combined.items():
-            symbol = display_by_stockcharts.get(stockcharts_symbol, stockcharts_symbol.replace("/", "."))
-            selection = _selection_from_points(symbol, sector, benchmark, points)
-            if selection is not None:
-                selections[symbol] = selection
+
+    missing = set(symbols) - selections.keys()
+    if missing:
+        stocks, fetched_at = load_us_rrg_relay()
+        for symbol in missing:
+            stock = stocks.get(symbol.upper().replace("/", "."))
+            if stock is not None:
+                selection = _selection_from_points(symbol, stock["sector"], stock["benchmark"], stock["points"])
+                if selection is not None:
+                    selections[symbol] = replace(selection, relay_fetched_at=fetched_at)
     return selections
 
 
@@ -1498,26 +1501,6 @@ def _series_from_stockcharts(payload: dict, symbols: list[str]) -> dict[str, lis
                 }
             )
     return {symbol: points for symbol, points in series.items() if points}
-
-
-def _load_sp500_constituents() -> list[dict]:
-    response = requests.get(
-        "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=30,
-    )
-    response.raise_for_status()
-    soup = BeautifulSoup(response.text, "html.parser")
-    table = soup.find("table", {"id": "constituents"})
-    if table is None:
-        raise RuntimeError("Could not find S&P 500 constituents table")
-    headers = [th.get_text(" ", strip=True) for th in table.find_all("th")]
-    rows = []
-    for tr in table.find_all("tr")[1:]:
-        cells = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
-        if len(cells) == len(headers):
-            rows.append(dict(zip(headers, cells)))
-    return rows
 
 
 def _render_stock_rrg_proof(selected: RRGSelection, selections: list[RRGSelection], out_dir: Path) -> Path:
@@ -2096,6 +2079,10 @@ def _rrg_json(item: RRGSelection, rrg_path: Path | None = None) -> dict:
     }
     if rrg_path is not None:
         data["rrg_chart_path"] = str(rrg_path)
+    if item.relay_fetched_at is not None:
+        data["relay_fetched_at"] = item.relay_fetched_at.isoformat()
+        if datetime.now(timezone.utc) - item.relay_fetched_at > timedelta(hours=6):
+            data["confidence"]["note"] += f" StockCharts data as of {item.relay_fetched_at:%Y-%m-%d %H:%M} UTC."
     return data
 
 
@@ -2133,10 +2120,6 @@ def _float_value(value: object, default: float = 0.0) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
-
-
-def _stockcharts_symbol(symbol: str) -> str:
-    return symbol.replace(".", "/")
 
 
 def _yahoo_symbol(symbol: str) -> str:
