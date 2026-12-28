@@ -352,12 +352,49 @@ jobs:
         run: python -m pip install -e .
 
       - name: Download Market Compass artifact
+        id: download_compass
         if: needs.compass.result == 'success'
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: market-compass
-          path: public/compass
+          path: ${{ runner.temp }}/market-compass
+
+      - name: Validate and install Market Compass artifact
+        if: needs.compass.result == 'success'
+        shell: bash
+        env:
+          COMPASS_TMP: ${{ runner.temp }}/market-compass
+          COMPASS_DOWNLOAD_OUTCOME: ${{ steps.download_compass.outcome }}
+        run: |
+          set -euo pipefail
+          rm -rf public/compass
+          if [[ "$COMPASS_DOWNLOAD_OUTCOME" != "success" ]]; then
+            echo "::warning::Market Compass artifact download failed; deploying without Compass data."
+            rm -rf "$COMPASS_TMP"
+            exit 0
+          fi
+          if python - "$COMPASS_TMP" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          if not (root / "index.html").is_file():
+              raise SystemExit("missing index.html")
+          for name in ("results.json", "manifest.json"):
+              path = root / name
+              if not path.is_file():
+                  raise SystemExit(f"missing {name}")
+              json.loads(path.read_text(encoding="utf-8"))
+          PY
+          then
+            mkdir -p public
+            mv "$COMPASS_TMP" public/compass
+          else
+            echo "::warning::Market Compass artifact was incomplete or invalid JSON; deploying without Compass data."
+            rm -rf "$COMPASS_TMP"
+          fi
 
       - name: Remove stale D1 files before artifact restore
         if: needs.scan_d1_shard.result == 'success'

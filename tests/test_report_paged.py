@@ -182,22 +182,40 @@ const timeframeFilter = all, brokerFilter = all, techniqueFilter = all, setupFil
 const directionFilter = all, changeFilter = all, scoreFilter = {value: '0'}, dedupFilter = {value: 'off'};
 const statusFilter = {value: 'all'}, marketFilter = {value: 'all'}, filterCount = {};
 const stockRrgRows = [], sectorCharts = [], sectorFilter = null;
-const sectorsByQuadrant = sectors, pagination = null, filterable = inline;
+const sectorsByQuadrant = sectors;
+const coverageRecords = paged.filter(row => !row.isCard);
 const updateRrgOverview = () => {}, syncSectorRrg = () => {};
 let searchTimer, coverageOpenedByFilter = false;
-applyFilters();
-assert.equal(coverageSection.open, false);
-search.value = 'aapl';
-applyFilters();
-assert.equal(coverageSection.open, true);
-assert.equal(coverageSection.style.display, '');
-assert(inline.filter(row => !row.isCard).some(row => row.element.style.display === 'none'));
-search.value = '';
-applyFilters();
-assert.equal(coverageSection.open, false);
-statusFilter.value = 'coverage';
-applyFilters();
-assert.equal(coverageSection.open, true);
+let pagination, filterable;
+for (const records of [inline, paged]) {
+  filterable = records;
+  pagination = records === paged ? {render() {}} : null;
+  applyFilters();
+  assert.equal(coverageSection.open, false);
+  assert.equal(coverageSection.style.display, '');
+  search.value = 'aapl';
+  applyFilters();
+  assert.equal(coverageSection.open, false);
+  assert.equal(coverageSection.style.display, 'none');
+  const rows = records.filter(row => !row.isCard);
+  assert(rows.some(row => row.element.style.display === ''));
+  assert(rows.some(row => row.element.style.display === 'none'));
+  search.value = 'no match';
+  statusFilter.value = 'coverage';
+  applyFilters();
+  assert.equal(coverageSection.open, true);
+  assert.equal(coverageSection.style.display, '');
+  assert(rows.every(row => row.element.style.display === 'none'));
+  statusFilter.value = 'qualified';
+  applyFilters();
+  assert.equal(coverageSection.open, false);
+  assert.equal(coverageSection.style.display, 'none');
+  search.value = '';
+  statusFilter.value = 'all';
+  applyFilters();
+  assert.equal(coverageSection.open, false);
+  assert.equal(coverageSection.style.display, '');
+}
 """
     node = shutil.which("node") or str(Path.home() / ".local/bin/node")
     result = subprocess.run(
@@ -246,6 +264,45 @@ def test_fragments_round_trip_without_offline_copy(tmp_path):
     assert validate_published_site(tmp_path)["checked_assets"] == 1
 
 
+def test_reused_report_directory_removes_only_unindexed_card_fragments(tmp_path):
+    def publish(prefix):
+        candidates = [_candidate(f"{prefix}{i}", "bb", 90, "WAITING") for i in range(PAGE_CARD_COUNT + 1)]
+        payload = result_payload(candidates, [], {"timeframe": "D1"})
+        html = write_html_payload(payload, tmp_path / "index.html", paged=True).read_text()
+        return {tmp_path / name for name in _read_index(html)["fragments"]}
+
+    old = publish("OLD")
+    assert old and all(path.is_file() for path in old)
+    cards_dir = tmp_path / "cards"
+    unrelated = [cards_dir / name for name in (
+        "notes.json", "01.0123456789ab.json", "099.0123456789AB.json", "0001.0123456789ab.json",
+    )]
+    unrelated.append(tmp_path / "1000.0123456789ab.json")
+    for path in unrelated:
+        path.write_text("keep")
+    nested = cards_dir / "999.0123456789ab.json"
+    nested.mkdir()
+    nested_fragment = nested / "000.0123456789ab.json"
+    nested_fragment.write_text("keep")
+    link = cards_dir / "998.0123456789ab.json"
+    link.symlink_to(unrelated[-1])
+    large_number = cards_dir / "1000.0123456789ab.json"
+    large_number.write_text("[]")
+
+    current = publish("NEW")
+    assert current and old.isdisjoint(current)
+    assert all(path.is_file() for path in current)
+    assert not any(path.exists() for path in old | {large_number})
+    assert publish("NEW") == current
+    assert all(path.is_file() for path in current)
+
+    html = write_html_payload({}, tmp_path / "index.html", paged=True).read_text()
+    assert _read_index(html)["fragments"] == []
+    assert not any(path.exists() for path in current)
+    assert all(path.read_text() == "keep" for path in [*unrelated, nested_fragment])
+    assert link.is_symlink()
+
+
 def test_chart_previews_are_used_for_inline_and_fragment_images(tmp_path):
     chart = tmp_path / "charts" / "sample.jpg"
     preview = chart.parent / "preview" / chart.name
@@ -277,6 +334,8 @@ def test_filter_fragments_load_in_parallel_and_render_in_order(tmp_path):
 const assert = require('node:assert/strict');
 const idle = [], active = new Map(), started = [], cards = [];
 const window = {requestIdleCallback: callback => idle.push(callback)};
+let reloads = 0;
+const location = {reload: () => reloads++};
 const list = {children: cards, insertBefore(card, next) {
   cards.splice(next ? cards.indexOf(next) : cards.length, 0, card);
 }};
@@ -303,11 +362,11 @@ const fetch = (id, {priority}) => new Promise(resolve => {
   started.push([id, priority]);
 });
 const tick = () => new Promise(setImmediate);
-async function finish(id, ok = true) {
+async function finish(id, status = 200) {
   const resolve = active.get(id);
   assert(resolve, 'Expected an active request for ' + id);
   active.delete(id);
-  resolve({ok, json: async () => [id]});
+  resolve({ok: status === 200, status, json: async () => [id]});
   await tick();
 }
 async function run() {
@@ -322,7 +381,7 @@ async function run() {
   await finish(5);
   assert.deepEqual(cards.map(card => card.id), [5]);
   assert(active.has(6));
-  await finish(3, false);
+  await finish(3, 500);
   await finish(7);
   await finish(8);
   await finish(6);
@@ -332,6 +391,7 @@ async function run() {
   await finish(1);
   assert.deepEqual(cards.map(card => card.id), [1, 2, 4, 5, 6, 7, 8]);
   assert.equal(button.textContent, 'Retry loading cards');
+  assert.equal(message.textContent, 'Could not load cards. Please retry.');
   button.click();
   await finish(3);
   assert.deepEqual(cards.map(card => card.id), ids.slice(1, 9));
@@ -341,6 +401,19 @@ async function run() {
   pagination.render(matches.slice(4), new Map([['qualified', 4]]));
   await tick();
   assert.deepEqual(cards.map(card => card.id), ids.slice(5, 9));
+  for (const [fragment, status] of [[10, 404], [11, 410]]) {
+    const before = reloads;
+    pagination.render([{isCard: true, section: 'qualified', fragment, offset: 0}], new Map([['qualified', 1]]));
+    await finish(fragment, status);
+    assert.equal(button.hidden, false);
+    assert.equal(button.textContent, 'Reload');
+    assert.equal(message.textContent, 'This report was updated. Reload the page to see the latest cards.');
+    assert.equal(reloads, before);
+    const requested = started.length;
+    button.click();
+    assert.equal(reloads, before + 1);
+    assert.equal(started.length, requested);
+  }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
 """

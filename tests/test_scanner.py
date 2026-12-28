@@ -150,7 +150,9 @@ def test_scan_market_attaches_rrg_reference_after_old_pattern_candidates_are_fou
 
     seen: dict[str, list[str]] = {}
 
-    def fake_attach(payload: dict, output_dir: Path, timeframe: str = "D1", exness_catalog=None) -> dict:
+    def fake_attach(
+        payload: dict, output_dir: Path, timeframe: str = "D1", exness_catalog=None, chart_workers=None,
+    ) -> dict:
         seen["symbols"] = [item["symbol"] for item in payload["candidates"]]
         payload["candidates"][0]["rrg"] = {
             "benchmark": "SPY",
@@ -186,7 +188,9 @@ def test_scan_market_passes_all_supported_markets_to_rrg_reference_attachment(tm
 
     seen: dict[str, list[str]] = {}
 
-    def fake_attach(payload: dict, output_dir: Path, timeframe: str = "D1", exness_catalog=None) -> dict:
+    def fake_attach(
+        payload: dict, output_dir: Path, timeframe: str = "D1", exness_catalog=None, chart_workers=None,
+    ) -> dict:
         seen["markets"] = sorted({item["market"] for item in payload["candidates"]})
         return payload
 
@@ -467,7 +471,7 @@ def test_mixed_provider_falls_back_to_commodity_proxy_when_yahoo_is_flat(tmp_pat
     monkeypatch.setattr("filter_pattern.scanner.get_universe", fake_universe)
     monkeypatch.setattr("filter_pattern.scanner.load_yahoo_ohlcv_many", fake_yahoo)
     monkeypatch.setattr("filter_pattern.scanner.load_ccxt_ohlcv_many", fake_ccxt)
-    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", lambda payload, _out_dir, _timeframe: payload)
+    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", lambda payload, _out_dir, _timeframe, **_kwargs: payload)
 
     results_path = scan_market(tmp_path / "reports/mixed-commodity-proxy", data_provider="mixed", markets="Commodity")
     payload = json.loads(results_path.read_text())
@@ -510,7 +514,7 @@ def test_commodity_proxy_map_can_come_from_environment(tmp_path: Path, monkeypat
     monkeypatch.setattr("filter_pattern.scanner.get_universe", fake_universe)
     monkeypatch.setattr("filter_pattern.scanner.load_yahoo_ohlcv_many", fake_yahoo)
     monkeypatch.setattr("filter_pattern.scanner.load_ccxt_ohlcv_many", fake_ccxt)
-    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", lambda payload, _out_dir, _timeframe: payload)
+    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", lambda payload, _out_dir, _timeframe, **_kwargs: payload)
     monkeypatch.setenv("COMMODITY_PROXY_MAP", "XZNUSD:ZINCUSDT")
 
     results_path = scan_market(tmp_path / "reports/mixed-commodity-env-proxy", data_provider="mixed", markets="Commodity")
@@ -1229,3 +1233,250 @@ def test_parallel_candidate_rendering_preserves_order_and_isolates_failure(
     assert failed[0]["evidence"]["status"] == "data_error"
     assert failed[0]["evidence"]["failures"] == ["RuntimeError: boom"]
     assert capsys.readouterr().out.count("Scan error: symbol=BAD setup=sb RuntimeError: boom") == 1
+
+
+def test_parallel_rendering_matches_original_order_slots_and_errors(tmp_path: Path, monkeypatch) -> None:
+    universe = [
+        UniverseSymbol("AAA", "US stock", "NASDAQ:AAA", "AAA"),
+        UniverseSymbol("BAD_CAND", "US stock", "NASDAQ:BAD_CAND", "BAD_CAND"),
+        UniverseSymbol("MID", "US stock", "NASDAQ:MID", "MID"),
+        UniverseSymbol("BAD_REV", "US stock", "NASDAQ:BAD_REV", "BAD_REV"),
+        UniverseSymbol("ZZZ", "US stock", "NASDAQ:ZZZ", "ZZZ"),
+    ]
+    series_map = {item.yahoo_symbol: make_flat_series() for item in universe}
+    by_id = {id(candles): sym for sym, candles in series_map.items()}
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: series_map)
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+
+    def fake_detect(candles, _technique, _config, setup):
+        sym = by_id[id(candles)]
+        close = candles[-1].close
+        if sym == "AAA":
+            if setup == "dd":
+                return VCPEvidence(True, "WAITING", 90, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "fb":
+                return VCPEvidence(False, "rejected", 40, close + 2, close, 2.0, [], ["Direction: Long"], ["review"])
+        elif sym == "BAD_CAND":
+            # dd has lower score than sb, but dd is earlier in scan order and must be reported.
+            if setup == "dd":
+                return VCPEvidence(True, "WAITING", 70, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "sb":
+                return VCPEvidence(True, "WAITING", 99, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "fb":
+                # Highest near-match score so a bug would let BAD_CAND steal the limited near-match/review slot.
+                return VCPEvidence(False, "rejected", 98, close + 0.1, close, 0.1, [], ["Direction: Long"], ["review"])
+        elif sym == "MID":
+            if setup == "dd":
+                return VCPEvidence(True, "WAITING", 85, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "fb":
+                return VCPEvidence(False, "rejected", 75, close + 1, close, 1.0, [], ["Direction: Long"], ["review"])
+        elif sym == "BAD_REV":
+            if setup == "dd":
+                return VCPEvidence(True, "WAITING", 80, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "fb":
+                return VCPEvidence(False, "rejected", 78, close + 0.5, close, 0.5, [], ["Direction: Long"], ["review"])
+        elif sym == "ZZZ":
+            if setup == "fb":
+                return VCPEvidence(False, "rejected", 60, close + 2, close, 2.0, [], ["Direction: Long"], ["review"])
+        return VCPEvidence(False, "rejected", 0, close + 15, close, 15.0, [], [], ["far"])
+
+    rendered_calls: list[tuple[str, str]] = []
+
+    def fake_render(result, _candles, chart_dir, _config):
+        rendered_calls.append((result.symbol.symbol, result.setup))
+        if result.symbol.symbol == "BAD_CAND" and result.setup in {"dd", "sb"}:
+            raise RuntimeError(f"cand fail {result.setup}")
+        if result.symbol.symbol == "BAD_REV" and result.setup == "fb":
+            raise RuntimeError("rev fail fb")
+        return chart_dir / f"{result.symbol.symbol}_{result.setup}.jpg"
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    monkeypatch.setattr(scanner, "render_chart", fake_render)
+
+    class FakeFuture:
+        def __init__(self, result):
+            self._result = result
+
+        def result(self):
+            return self._result
+
+    seen_workers: list[int] = []
+
+    class FakeExecutor:
+        def __init__(self, max_workers: int):
+            seen_workers.append(max_workers)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def submit(self, fn, *args):
+            return FakeFuture(fn(*args))
+
+    # Reverse completion order to ensure results are independent of pool finish order.
+    monkeypatch.setattr(scanner, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(scanner, "as_completed", lambda futures: list(reversed(futures)))
+
+    def normalize(payload: dict, out_dir: Path) -> dict:
+        raw = json.dumps(payload).replace(str(out_dir), "<OUT>")
+        data = json.loads(raw)
+        data.pop("generated_at", None)
+        if "config" in data:
+            data["config"].pop("chart_workers", None)
+        return data
+
+    def run_with_workers(workers: int) -> dict:
+        rendered_calls.clear()
+        out_dir = tmp_path / f"w{workers}"
+        path = scan_market(
+            out_dir, technique="nhathoai", setup="all",
+            near_match_chart_limit=2, chart_workers=workers,
+        )
+        return normalize(json.loads(path.read_text()), out_dir)
+
+    p1 = run_with_workers(1)
+    calls_1 = list(rendered_calls)
+    p4 = run_with_workers(4)
+    calls_4 = list(rendered_calls)
+
+    assert p1 == p4
+    assert seen_workers
+
+    # Exact candidate order: score descending with BAD_CAND and BAD_REV removed.
+    assert [row["symbol"] for row in p1["candidates"]] == ["AAA", "MID"]
+    assert all(row["chart_path"] for row in p1["candidates"])
+
+    # Exact rejected order matching 8901f221: BAD_CAND's data_error stays in scan order
+    # between AAA and MID (with scan-order setup "dd", not higher-score "sb"),
+    # and BAD_REV's review-failure data_error is appended after surviving rejections.
+    errors = [(idx, row["symbol"], row["setup"], row["evidence"]["failures"])
+              for idx, row in enumerate(p1["rejected"])
+              if row["evidence"]["status"] == "data_error"]
+    assert errors == [
+        (8, "BAD_CAND", "dd", ["RuntimeError: cand fail dd"]),
+        (len(p1["rejected"]) - 1, "BAD_REV", "fb", ["RuntimeError: rev fail fb"]),
+    ]
+    assert p1["rejected"][7]["symbol"] == "AAA"
+    assert p1["rejected"][9]["symbol"] == "MID"
+
+    # BAD_CAND must never consume a near-match/review chart slot.
+    assert ("BAD_CAND", "fb") not in calls_1
+    assert ("BAD_CAND", "fb") not in calls_4
+    near_charts = {(row["symbol"], row["setup"]): bool(row.get("chart_path")) for row in p1["near_matches"]}
+    assert ("BAD_CAND", "fb") not in near_charts
+    assert near_charts[("MID", "fb")] is True
+    assert near_charts[("ZZZ", "fb")] is True
+
+    # Verify a failing candidate cannot steal a capped review/near-match slot from a survivor.
+    cand_bad = ScanResult(
+        SymbolSpec("BAD_CAND", "US stock", "NASDAQ:BAD_CAND", Path("bad")), "D1",
+        VCPEvidence(True, "WAITING", 90, 101, 100, 1.0, [], ["Direction: Long"], []),
+        technique="nhathoai", setup="dd",
+    )
+    rev_bad = ScanResult(
+        SymbolSpec("BAD_CAND", "US stock", "NASDAQ:BAD_CAND", Path("bad")), "D1",
+        VCPEvidence(False, "rejected", 98, 100.1, 100, 0.1, [], ["Direction: Long"], ["review"]),
+        technique="nhathoai", setup="fb",
+    )
+    rev_good = ScanResult(
+        SymbolSpec("GOOD", "US stock", "NASDAQ:GOOD", Path("good")), "D1",
+        VCPEvidence(False, "rejected", 60, 102, 100, 2.0, [], ["Direction: Long"], ["review"]),
+        technique="nhathoai", setup="fb",
+    )
+    cand_row = cand_bad.to_json()
+    rev_bad_row = rev_bad.to_json()
+    rev_good_row = rev_good.to_json()
+    candles = make_flat_series()
+    slot_payload = scanner._payload_with_near_match_charts(
+        [cand_row],
+        [rev_bad_row, rev_good_row],
+        {"timeframe": "D1"},
+        {scanner._result_key(rev_bad_row): (rev_bad, candles), scanner._result_key(rev_good_row): (rev_good, candles)},
+        tmp_path / "slots",
+        VCPConfig(),
+        near_match_chart_limit=1,
+        review_setup_chart_limit=1,
+        chart_workers=4,
+        candidate_candles={scanner._result_key(cand_row): (cand_bad, candles)},
+        symbol_order={
+            ("US stock", "BAD_CAND", "NASDAQ:BAD_CAND"): 1,
+            ("US stock", "GOOD", "NASDAQ:GOOD"): 2,
+        },
+    )
+    assert slot_payload["near_matches"][0]["symbol"] == "GOOD"
+    assert slot_payload["near_matches"][0]["chart_path"]
+    assert slot_payload["review_setups"][0]["symbol"] == "GOOD"
+    assert slot_payload["review_setups"][0]["chart_path"]
+    assert slot_payload["rejected"][0]["symbol"] == "BAD_CAND"
+    assert slot_payload["rejected"][0]["evidence"]["status"] == "data_error"
+
+
+@pytest.mark.parametrize("scan_fn", [scan_market, scan_all_market])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_market_scanners_forward_chart_workers_to_rrg_rendering(
+    tmp_path: Path, monkeypatch, scan_fn, workers,
+) -> None:
+    universe = [
+        UniverseSymbol("STOXX50", "Index CFD", "EXNESS:STOXX50", "^STOXX50E"),
+        UniverseSymbol("US500", "Index CFD", "EXNESS:US500", "^GSPC"),
+    ]
+    downloaded = {item.yahoo_symbol: make_flat_series() for item in universe}
+    seen: list[int | None] = []
+
+    def fake_attach(payload, _out_dir, _timeframe="D1", exness_catalog=None, chart_workers=None):
+        seen.append(chart_workers)
+        return payload
+
+    monkeypatch.setenv("CHART_RENDER_WORKERS", "5")
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: downloaded)
+    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", fake_attach)
+    monkeypatch.setattr(scanner, "detect_pattern", lambda c, *_a: VCPEvidence(
+        False, "rejected", 10, c[-1].close + 5, c[-1].close, 5.0, [], [], ["review"],
+    ))
+
+    scan_fn(tmp_path / f"w{workers}", chart_workers=workers)
+
+    assert seen == [workers]
+
+
+def test_attach_rrg_references_if_available_keeps_env_fallback(tmp_path: Path, monkeypatch) -> None:
+    seen: list[int | None] = []
+
+    def fake_attach(payload, _out_dir, _timeframe="D1", exness_catalog=None, chart_workers=None):
+        seen.append(chart_workers)
+        return payload
+
+    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", fake_attach)
+
+    scanner._attach_rrg_references_if_available({}, tmp_path, "D1")
+
+    assert seen == [None]
+
+
+def test_scan_last_symbol_error_uses_scan_order_not_render_phase(
+    tmp_path: Path, monkeypatch, two_index_symbols,
+) -> None:
+    _, downloaded = two_index_symbols
+    detect_err = ZeroDivisionError("later detect failure")
+    chart_err = RuntimeError("earlier candidate chart failure")
+
+    def fake_detect(candles, _technique, _config, setup):
+        if candles is downloaded["^GSPC"]:
+            raise detect_err
+        if setup == "dd":
+            return VCPEvidence(True, "WAITING", 90, candles[-1].close + 1, candles[-1].close, 1.0, [], ["Direction: Long"], [])
+        return VCPEvidence(False, "rejected", 10, candles[-1].close + 5, candles[-1].close, 5.0, [], [], ["review"])
+
+    def fake_render(_result, _candles, _chart_dir, _config):
+        raise chart_err
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    monkeypatch.setattr(scanner, "render_chart", fake_render)
+
+    with pytest.raises(ZeroDivisionError) as caught:
+        scan_market(tmp_path, technique="nhathoai", setup="all", chart_workers=2)
+    assert caught.value is detect_err

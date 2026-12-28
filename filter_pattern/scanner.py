@@ -207,11 +207,14 @@ def scan_market(
     downloaded = _download_market_data(universe, period, active_timeframe, data_provider)
     direction_contexts = _direction_contexts_for_universe(universe, downloaded)
 
+    symbol_order: dict[tuple[str, str, str], int] = {}
     last_symbol_error = None
+    last_error_order = -1
     for index, item in enumerate(universe, start=1):
         _print_scan_progress(index, len(universe), item, "scan-market")
         data = downloaded.get(item.yahoo_symbol)
         symbol = _symbol_from_universe(item, data_provider, data)
+        symbol_order.setdefault((symbol.market, symbol.symbol, symbol.tradingview_symbol), index)
         if isinstance(data, Exception) or not data:
             failure = str(data) if isinstance(data, Exception) else f"No data returned for {item.yahoo_symbol}"
             rejected.append(_data_error_row(symbol, active_timeframe, active_technique, active_setup, failure))
@@ -225,6 +228,7 @@ def scan_market(
         )
         if error is not None:
             last_symbol_error = error
+            last_error_order = index
 
     candidates.sort(key=lambda item: item["evidence"]["score"], reverse=True)
     payload = _payload_with_near_match_charts(
@@ -256,9 +260,11 @@ def scan_market(
         last_symbol_error=last_symbol_error,
         candidate_candles=candidate_candles,
         preview_only_reviews=preview_only_reviews,
+        symbol_order=symbol_order,
+        last_error_order=last_error_order,
     )
     apply_watchlist_changes(payload, previous_results_path)
-    _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
+    _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog, chart_workers)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
     if exness_catalog is not None:
@@ -315,11 +321,14 @@ def scan_all_market(
     downloaded = _download_market_data(universe, period, active_timeframe, data_provider)
     direction_contexts = _direction_contexts_for_universe(universe, downloaded)
 
+    symbol_order: dict[tuple[str, str, str], int] = {}
     last_symbol_error = None
+    last_error_order = -1
     for index, item in enumerate(universe, start=1):
         _print_scan_progress(index, len(universe), item, "scan-all-market")
         data = downloaded.get(item.yahoo_symbol)
         symbol = _symbol_from_universe(item, data_provider, data)
+        symbol_order.setdefault((symbol.market, symbol.symbol, symbol.tradingview_symbol), index)
         if isinstance(data, Exception) or not data:
             failure = str(data) if isinstance(data, Exception) else f"No data returned for {item.yahoo_symbol}"
             rejected.append(_data_error_row(symbol, active_timeframe, "all-patterns", "all", failure))
@@ -333,6 +342,7 @@ def scan_all_market(
         )
         if error is not None:
             last_symbol_error = error
+            last_error_order = index
 
     candidates.sort(key=lambda item: item["evidence"]["score"], reverse=True)
     payload = _payload_with_near_match_charts(
@@ -366,9 +376,11 @@ def scan_all_market(
         last_symbol_error=last_symbol_error,
         candidate_candles=candidate_candles,
         preview_only_reviews=preview_only_reviews,
+        symbol_order=symbol_order,
+        last_error_order=last_error_order,
     )
     apply_watchlist_changes(payload, previous_results_path)
-    _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
+    _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog, chart_workers)
     if active_timeframe == "D1" and (totals := sector_return_totals(universe, downloaded, payload)):
         payload["sector_returns"] = totals
     if exness_catalog is not None:
@@ -1016,27 +1028,65 @@ def _payload_with_near_match_charts(
     last_symbol_error: Exception | None = None,
     candidate_candles: dict[str, tuple[ScanResult, list]] | None = None,
     preview_only_reviews: bool = False,
+    symbol_order: dict[tuple[str, str, str], int] | None = None,
+    last_error_order: int = -1,
 ) -> dict:
+    def row_identity(row: dict) -> tuple[str, str, str]:
+        return (row["market"], row["symbol"], row["tradingview_symbol"])
+
+    # Render candidate charts in scan order (candidate_candles insertion order),
+    # then drop failed symbols in scan order before selecting near-match/review slots.
+    if candidate_candles:
+        candidate_by_key = {_result_key(row): row for row in candidates}
+        candidate_tasks = [
+            (key, scan_result, candles, False)
+            for key, (scan_result, candles) in candidate_candles.items()
+            if key in candidate_by_key
+        ]
+        candidate_rendered = _render_chart_tasks(candidate_tasks, chart_dir, vcp_config, chart_workers)
+        candidate_failed_symbols: dict[tuple[str, str, str], dict] = {}
+        for key, result in candidate_rendered.items():
+            if isinstance(result, Exception):
+                scan_result, _ = candidate_candles[key]
+                symbol = scan_result.symbol
+                identity = (symbol.market, symbol.symbol, symbol.tradingview_symbol)
+                if identity not in candidate_failed_symbols:
+                    candidate_failed_symbols[identity] = _symbol_error_row(
+                        symbol, scan_result.timeframe, scan_result.technique, scan_result.setup, result,
+                    )
+                    error_order = symbol_order.get(identity) if symbol_order is not None else None
+                    if error_order is None or error_order >= last_error_order:
+                        last_symbol_error = result
+                        if error_order is not None:
+                            last_error_order = error_order
+        if candidate_failed_symbols:
+            candidates = [row for row in candidates if row_identity(row) not in candidate_failed_symbols]
+            surviving_rejected = [row for row in rejected if row_identity(row) not in candidate_failed_symbols]
+            if symbol_order is not None:
+                fallback_order = len(symbol_order) + 1
+                merged_rejected = [
+                    (symbol_order.get(row_identity(row), fallback_order), seq, row)
+                    for seq, row in enumerate(surviving_rejected)
+                ]
+                base_seq = len(surviving_rejected)
+                for offset, (identity, error_row) in enumerate(candidate_failed_symbols.items()):
+                    merged_rejected.append((symbol_order.get(identity, fallback_order), base_seq + offset, error_row))
+                merged_rejected.sort(key=lambda item: (item[0], item[1]))
+                rejected = [row for _, _, row in merged_rejected]
+            else:
+                rejected = surviving_rejected + list(candidate_failed_symbols.values())
+            candidate_by_key = {_result_key(row): row for row in candidates}
+        for key, chart_path in candidate_rendered.items():
+            if isinstance(chart_path, str) and key in candidate_by_key:
+                candidate_by_key[key]["chart_path"] = chart_path
+
     payload = result_payload(candidates, rejected, config)
     chart_rows = (
         payload.get("near_matches", [])[: max(0, near_match_chart_limit)]
         + _review_setup_chart_rows(payload.get("review_setups", []), review_setup_chart_limit)
     )
     rendered_keys = set()
-    all_stored: dict[str, tuple[ScanResult, list]] = {}
     render_tasks: list[tuple[str, ScanResult, list, bool]] = []
-    if candidate_candles:
-        for candidate_row in candidates:
-            key = _result_key(candidate_row)
-            if key in rendered_keys:
-                continue
-            stored = candidate_candles.get(key)
-            if stored is None:
-                continue
-            rendered_keys.add(key)
-            all_stored[key] = stored
-            scan_result, candles = stored
-            render_tasks.append((key, scan_result, candles, False))
     for chart_row in chart_rows:
         key = _result_key(chart_row)
         if key in rendered_keys:
@@ -1045,15 +1095,14 @@ def _payload_with_near_match_charts(
         stored = rejected_candles.get(key)
         if stored is None:
             continue
-        all_stored[key] = stored
         scan_result, candles = stored
         render_tasks.append((key, scan_result, candles, preview_only_reviews))
     rendered = _render_chart_tasks(render_tasks, chart_dir, vcp_config, chart_workers)
-    failed_symbols = {}
+    failed_symbols: dict[tuple[str, str, str], dict] = {}
     for key, result in rendered.items():
         if isinstance(result, Exception):
             last_symbol_error = result
-            scan_result, _ = all_stored[key]
+            scan_result, _ = rejected_candles[key]
             symbol = scan_result.symbol
             identity = (symbol.market, symbol.symbol, symbol.tradingview_symbol)
             if identity not in failed_symbols:
@@ -1061,11 +1110,8 @@ def _payload_with_near_match_charts(
                     symbol, scan_result.timeframe, scan_result.technique, scan_result.setup, result,
                 )
     if failed_symbols:
-        def survived(row: dict) -> bool:
-            return (row["market"], row["symbol"], row["tradingview_symbol"]) not in failed_symbols
-
-        candidates = [row for row in candidates if survived(row)]
-        rejected = [row for row in rejected if survived(row)] + list(failed_symbols.values())
+        candidates = [row for row in candidates if row_identity(row) not in failed_symbols]
+        rejected = [row for row in rejected if row_identity(row) not in failed_symbols] + list(failed_symbols.values())
         payload = result_payload(candidates, rejected, config)
 
     if last_symbol_error is not None and not candidates and not any(
@@ -1158,14 +1204,19 @@ def _attach_chart_path(payload: dict, rejected: list[dict], key: str, chart_path
 
 
 def _attach_rrg_references_if_available(
-    payload: dict, output_dir: Path, timeframe: str, exness_catalog: dict | None = None,
+    payload: dict,
+    output_dir: Path,
+    timeframe: str,
+    exness_catalog: dict | None = None,
+    chart_workers: int | None = None,
 ) -> dict:
     try:
         from .rrg_dashboard import attach_rrg_references
 
+        kwargs = {"chart_workers": chart_workers} if chart_workers is not None else {}
         if exness_catalog is not None:
-            return attach_rrg_references(payload, output_dir, timeframe, exness_catalog)
-        return attach_rrg_references(payload, output_dir, timeframe)
+            return attach_rrg_references(payload, output_dir, timeframe, exness_catalog, **kwargs)
+        return attach_rrg_references(payload, output_dir, timeframe, **kwargs)
     except Exception as exc:
         payload["rrg_reference"] = {
             "enabled": True,

@@ -238,7 +238,72 @@ def test_pages_workflow_runs_compass_in_parallel_and_tolerates_failure() -> None
     deploy_steps = {step["name"]: step for step in deploy["steps"]}
     assert "Refresh experimental D1 Market Compass" not in deploy_steps
     download = deploy_steps["Download Market Compass artifact"]
+    assert download["id"] == "download_compass"
     assert download["if"] == "needs.compass.result == 'success'"
     assert download["continue-on-error"] is True
     assert download["with"]["name"] == "market-compass"
-    assert download["with"]["path"] == "public/compass"
+    assert download["with"]["path"] == "${{ runner.temp }}/market-compass"
+
+    validate = deploy_steps["Validate and install Market Compass artifact"]
+    assert validate["if"] == "needs.compass.result == 'success'"
+    assert validate["env"]["COMPASS_TMP"] == "${{ runner.temp }}/market-compass"
+    assert validate["env"]["COMPASS_DOWNLOAD_OUTCOME"] == "${{ steps.download_compass.outcome }}"
+    step_names = [step["name"] for step in deploy["steps"]]
+    assert step_names.index("Download Market Compass artifact") < step_names.index("Validate and install Market Compass artifact")
+    assert step_names.index("Validate and install Market Compass artifact") < step_names.index("Build combined D1 report")
+
+
+def test_pages_workflow_validates_compass_artifact_before_installing(tmp_path: Path) -> None:
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    jobs = yaml.safe_load(Path(".github/workflows/scanner-pages-v2.yml").read_text())["jobs"]
+    deploy_steps = {step["name"]: step for step in jobs["deploy"]["steps"]}
+    script = deploy_steps["Validate and install Market Compass artifact"]["run"]
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python_shim = bin_dir / "python"
+    python_shim.symlink_to(sys.executable)
+    base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+
+    def run_case(name: str, files: dict[str, str], outcome: str = "success") -> tuple[subprocess.CompletedProcess, Path]:
+        work = tmp_path / name
+        compass_tmp = work / "runner_temp" / "market-compass"
+        compass_tmp.mkdir(parents=True)
+        for rel, content in files.items():
+            (compass_tmp / rel).write_text(content, encoding="utf-8")
+        repo = work / "repo"
+        stale = repo / "public" / "compass"
+        stale.mkdir(parents=True)
+        (stale / "stale.txt").write_text("old", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            cwd=repo,
+            env={**base_env, "COMPASS_TMP": str(compass_tmp), "COMPASS_DOWNLOAD_OUTCOME": outcome},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc, repo / "public" / "compass"
+
+    valid = {"results.json": "{}", "manifest.json": "{}", "index.html": "<html></html>"}
+    proc, target = run_case("valid", valid)
+    assert proc.returncode == 0
+    assert (target / "results.json").is_file()
+    assert (target / "manifest.json").is_file()
+    assert (target / "index.html").is_file()
+    assert not (target / "stale.txt").exists()
+
+    for label, broken, outcome in [
+        ("truncated_results", {**valid, "results.json": "{bad"}, "success"),
+        ("truncated_manifest", {**valid, "manifest.json": "{bad"}, "success"),
+        ("missing_index", {"results.json": "{}", "manifest.json": "{}"}, "success"),
+        ("download_failed", valid, "failure"),
+    ]:
+        proc, target = run_case(label, broken, outcome=outcome)
+        assert proc.returncode == 0
+        assert not target.exists(), f"{label} should leave public/compass absent"
+        assert "::warning::" in proc.stdout + proc.stderr

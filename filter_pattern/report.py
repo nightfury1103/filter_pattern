@@ -595,10 +595,12 @@ class _PagedCards:
             '<button type="button" class="show-more" hidden>Show more</button>'
             '<span data-card-message role="status"></span></div></div>'
         )
+
     def write_index(self, report_dir: Path) -> str:
         names = []
+        cards_dir = report_dir / "cards"
         if self.fragments:
-            (report_dir / "cards").mkdir(exist_ok=True)
+            cards_dir.mkdir(exist_ok=True)
         for start in range(0, len(self.fragments), FRAGMENT_CARD_COUNT):
             serialized = _compact_json(self.fragments[start:start + FRAGMENT_CARD_COUNT]).encode("utf-8")
             digest = hashlib.sha256(serialized).hexdigest()[:ASSET_HASH_LENGTH]
@@ -620,6 +622,13 @@ class _PagedCards:
             "keys": CARD_DATA_KEYS, "dictionaries": dictionaries, "records": self.records, "fragments": names,
         })
         index = index.replace("<", r"\u003c")
+        if cards_dir.is_dir() and not cards_dir.is_symlink():
+            indexed_paths = {report_dir / name for name in names}
+            fragment_name = re.compile(rf"(?:[0-9]{{3}}|[1-9][0-9]{{3,}})\.[0-9a-f]{{{ASSET_HASH_LENGTH}}}\.json")
+            for path in cards_dir.iterdir():
+                if (path not in indexed_paths and fragment_name.fullmatch(path.name)
+                        and not path.is_symlink() and path.is_file()):
+                    path.unlink(missing_ok=True)
         return f'<script type="application/json" id="cardPageIndex">{index}</script>'
 
 
@@ -2250,12 +2259,12 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         pagination.render(visible, sectionCounts);
       }}
       if (coverageSection) {{
-        const coverageMatches = filtersActive && visible.some(record => !record.isCard);
-        coverageSection.style.display = !filtersActive || status === 'coverage' || coverageMatches ? '' : 'none';
-        if (coverageMatches && !coverageSection.open) {{
+        const showCoverage = status === 'coverage';
+        coverageSection.style.display = showCoverage || !filtersActive ? '' : 'none';
+        if (showCoverage && !coverageSection.open) {{
           coverageSection.open = true;
           coverageOpenedByFilter = true;
-        }} else if (!coverageMatches && coverageOpenedByFilter) {{
+        }} else if (!showCoverage && coverageOpenedByFilter) {{
           coverageSection.open = false;
           coverageOpenedByFilter = false;
         }}
@@ -2281,7 +2290,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
           for (const entry of entries) {{
             if (entry.isIntersecting) {{
               const state = sections.get(entry.target.parentElement.dataset.cardSection);
-              if (!state.failed) appendBatch(state);
+              if (!state.failure) appendBatch(state);
             }}
           }}
         }}, {{rootMargin: '200px 0px'}})
@@ -2296,9 +2305,12 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
           count: document.querySelector(`[data-card-count="${{key}}"]`),
           rendered: new Map(filterable.filter(record => record.section === key && record.element)
             .map(record => [record, record.element])),
-          matches: [], offset: 0, pending: false, failed: false, version
+          matches: [], offset: 0, pending: false, failure: null, version
         }};
-        state.button.addEventListener('click', () => appendBatch(state));
+        state.button.addEventListener('click', () => {{
+          if (state.failure === 'reload') location.reload();
+          else appendBatch(state);
+        }});
         sections.set(key, state);
       }}
 
@@ -2312,7 +2324,9 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         running += 1;
         try {{
           const response = await fetch(index.fragments[job.id], {{priority: job.priority}});
-          if (!response.ok) throw new Error('Card request failed');
+          if (!response.ok) {{
+            throw Object.assign(new Error('Card request failed'), {{status: response.status}});
+          }}
           cache.set(job.id, await response.json());
           job.resolve();
         }} catch (error) {{
@@ -2375,13 +2389,14 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       function updateButton(state) {{
         const more = state.offset < state.matches.length;
         state.button.hidden = !more;
-        state.button.textContent = state.failed ? 'Retry loading cards' : 'Show more';
+        state.button.textContent = state.failure === 'reload' ? 'Reload' :
+          state.failure ? 'Retry loading cards' : 'Show more';
         state.button.setAttribute('aria-disabled', String(state.pending));
         sentinelObserver?.unobserve(state.sentinel);
-        if (more && !state.pending && !state.failed) sentinelObserver?.observe(state.sentinel);
+        if (more && !state.pending && !state.failure) sentinelObserver?.observe(state.sentinel);
       }}
 
-      async function appendBatch(state, limit = state.failed ? state.target : state.offset + {PAGE_CARD_COUNT}) {{
+      async function appendBatch(state, limit = state.failure ? state.target : state.offset + {PAGE_CARD_COUNT}) {{
         if (state.pending || state.version !== version || state.offset >= state.matches.length) return;
         const batchVersion = version;
         const batch = state.matches.slice(state.offset, limit);
@@ -2389,7 +2404,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         const firstMissing = batch.find(record => !state.rendered.has(record));
         state.pending = true;
         state.target = limit;
-        state.failed = false;
+        state.failure = null;
         state.message.textContent = '';
         updateButton(state);
         const results = await Promise.allSettled(batch.map(async (record, position) => {{
@@ -2412,10 +2427,20 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
           observeDeferredImages(card);
         }}));
         if (batchVersion !== version) return;
-        state.failed = results.some(result => result.status === 'rejected');
-        state.message.textContent = state.failed ? 'Could not load cards. Please retry.' : '';
+        for (const result of results) {{
+          if (result.status !== 'rejected') continue;
+          const status = result.reason?.status;
+          if (status === 404 || status === 410) {{
+            state.failure = 'reload';
+            break;
+          }}
+          state.failure = 'retry';
+        }}
+        state.message.textContent = state.failure === 'reload'
+          ? 'This report was updated. Reload the page to see the latest cards.'
+          : state.failure ? 'Could not load cards. Please retry.' : '';
         state.pending = false;
-        if (!state.failed) {{
+        if (!state.failure) {{
           state.offset += batch.length;
           const firstAdded = state.rendered.get(firstMissing);
           if (focusedButton && document.activeElement === state.button && firstAdded &&
@@ -2464,7 +2489,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
             state.version = version;
             state.offset = keep;
             state.pending = false;
-            state.failed = false;
+            state.failure = null;
             state.message.textContent = '';
             updateButton(state);
             if (keep < {PAGE_CARD_COUNT}) appendBatch(state, {PAGE_CARD_COUNT});

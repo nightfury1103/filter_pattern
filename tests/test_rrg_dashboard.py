@@ -786,3 +786,10 @@ def test_rrg_proof_rendering_uses_process_pool_and_isolates_errors(tmp_path, mon
     assert "rrg" not in rows[1]
     assert rows[2]["rrg"]["rrg_chart_path"].endswith("oil-rrg-proof.jpg")
     assert any("FAIL: render failed" in err for err in payload["rrg_reference"]["errors"])
+
+
+def test_default_rrg_chart_workers_prefers_explicit_limit_over_env(monkeypatch) -> None:
+    monkeypatch.setenv("CHART_RENDER_WORKERS", "4")
+    assert rrg_dashboard._default_rrg_chart_workers(None) == 4
+    assert rrg_dashboard._default_rrg_chart_workers(1) == 1
+    assert rrg_dashboard._default_rrg_chart_workers(2) == 2
