@@ -178,10 +178,11 @@ def scan_market(
     markets: str | None = None,
     near_match_chart_limit: int = NEAR_MATCH_CHART_LIMIT,
     previous_results_path: str | Path | None = None,
-    chart_workers: int = 1,
+    chart_workers: int | None = None,
     preview_only_reviews: bool = False,
 ) -> Path:
     active_timeframe = _normalize_timeframe(timeframe)
+    pattern_chart_workers = 1 if chart_workers is None else chart_workers
 
     vcp_config, config_technique, config_setup = _load_market_config(config_path)
     active_technique = normalize_technique(technique or config_technique)
@@ -249,14 +250,14 @@ def scan_market(
             "setup": active_setup,
             "vcp": vcp_config.__dict__,
             "universe_count": len(universe),
-            "chart_workers": chart_workers,
+            "chart_workers": pattern_chart_workers,
             "preview_only_reviews": preview_only_reviews,
         },
         rejected_candles,
         chart_dir,
         vcp_config,
         near_match_chart_limit,
-        chart_workers=chart_workers,
+        chart_workers=pattern_chart_workers,
         last_symbol_error=last_symbol_error,
         candidate_candles=candidate_candles,
         preview_only_reviews=preview_only_reviews,
@@ -294,11 +295,12 @@ def scan_all_market(
     markets: str | None = None,
     near_match_chart_limit: int = NEAR_MATCH_CHART_LIMIT,
     previous_results_path: str | Path | None = None,
-    chart_workers: int = 1,
+    chart_workers: int | None = None,
     preview_only_reviews: bool = False,
     write_html: bool = True,
 ) -> Path:
     active_timeframe = _normalize_timeframe(timeframe)
+    pattern_chart_workers = 1 if chart_workers is None else chart_workers
 
     vcp_config, _config_technique, _config_setup = _load_market_config(config_path)
     output_dir = Path(out_dir)
@@ -365,14 +367,14 @@ def scan_all_market(
             "universe_count": len(universe),
             "pattern_count": len(pattern_runs),
             "patterns": [{"technique": technique, "setup": setup} for technique, setup in pattern_runs],
-            "chart_workers": chart_workers,
+            "chart_workers": pattern_chart_workers,
             "preview_only_reviews": preview_only_reviews,
         },
         rejected_candles,
         chart_dir,
         vcp_config,
         near_match_chart_limit,
-        chart_workers=chart_workers,
+        chart_workers=pattern_chart_workers,
         last_symbol_error=last_symbol_error,
         candidate_candles=candidate_candles,
         preview_only_reviews=preview_only_reviews,
@@ -1004,6 +1006,14 @@ def _scan_symbol(
                 symbol_rejected.append(row)
                 symbol_rejected_candles[_result_key(row)] = (result, candles)
         except Exception as exc:
+            for pending_result, pending_candles in symbol_candidate_candles.values():
+                try:
+                    render_chart(pending_result, pending_candles, chart_dir, vcp_config)
+                except Exception as chart_exc:
+                    rejected.append(_symbol_error_row(
+                        symbol, pending_result.timeframe, pending_result.technique, pending_result.setup, chart_exc,
+                    ))
+                    return chart_exc
             rejected.append(_symbol_error_row(symbol, timeframe, technique, setup, exc))
             return exc
 

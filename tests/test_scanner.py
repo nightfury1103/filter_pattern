@@ -1480,3 +1480,214 @@ def test_scan_last_symbol_error_uses_scan_order_not_render_phase(
     with pytest.raises(ZeroDivisionError) as caught:
         scan_market(tmp_path, technique="nhathoai", setup="all", chart_workers=2)
     assert caught.value is detect_err
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_mixed_candidate_chart_and_later_detect_failure_reports_earlier_setup(
+    tmp_path: Path, monkeypatch, capsys, workers: int,
+) -> None:
+    universe = [
+        UniverseSymbol("AAA", "US stock", "NASDAQ:AAA", "AAA"),
+        UniverseSymbol("BAD", "US stock", "NASDAQ:BAD", "BAD"),
+        UniverseSymbol("ZZZ", "US stock", "NASDAQ:ZZZ", "ZZZ"),
+    ]
+    series_map = {item.yahoo_symbol: make_flat_series() for item in universe}
+    by_id = {id(candles): sym for sym, candles in series_map.items()}
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: series_map)
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+
+    def fake_detect(candles, _technique, _config, setup):
+        sym = by_id[id(candles)]
+        close = candles[-1].close
+        if sym == "BAD":
+            if setup in {"dd", "fb"}:
+                return VCPEvidence(True, "WAITING", 90 if setup == "fb" else 70, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "sb":
+                raise ValueError("later detect fail")
+        if setup == "dd":
+            return VCPEvidence(True, "WAITING", 80, close + 1, close, 1.0, [], ["Direction: Long"], [])
+        return VCPEvidence(False, "rejected", 10, close + 5, close, 5.0, [], ["Direction: Long"], ["review"])
+
+    rendered_calls: list[tuple[str, str]] = []
+
+    def fake_render(result, _candles, chart_dir, _config):
+        rendered_calls.append((result.symbol.symbol, result.setup))
+        if result.symbol.symbol == "BAD" and result.setup in {"dd", "fb"}:
+            raise RuntimeError(f"earlier chart fail {result.setup}")
+        return chart_dir / f"{result.symbol.symbol}_{result.setup}.jpg"
+
+    class FakeFuture:
+        def __init__(self, result):
+            self._result = result
+
+        def result(self):
+            return self._result
+
+    seen_workers: list[int] = []
+
+    class FakeExecutor:
+        def __init__(self, max_workers: int):
+            seen_workers.append(max_workers)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def submit(self, fn, *args):
+            return FakeFuture(fn(*args))
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    monkeypatch.setattr(scanner, "render_chart", fake_render)
+    monkeypatch.setattr(scanner, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(scanner, "as_completed", lambda futures: list(reversed(futures)))
+
+    payload = json.loads(
+        scan_market(tmp_path / f"w{workers}", technique="nhathoai", setup="all", chart_workers=workers).read_text()
+    )
+
+    assert [row["symbol"] for row in payload["candidates"]] == ["AAA", "ZZZ"]
+    errors = [
+        (idx, row)
+        for idx, row in enumerate(payload["rejected"])
+        if row["symbol"] == "BAD"
+    ]
+    assert len(errors) == 1
+    bad_idx, bad_row = errors[0]
+    assert bad_row["evidence"]["status"] == "data_error"
+    assert bad_row["setup"] == "dd"
+    assert bad_row["evidence"]["failures"] == ["RuntimeError: earlier chart fail dd"]
+    assert payload["rejected"][bad_idx - 1]["symbol"] == "AAA"
+    assert payload["rejected"][bad_idx + 1]["symbol"] == "ZZZ"
+    assert ("BAD", "dd") in rendered_calls
+    assert ("BAD", "fb") not in rendered_calls
+    if workers > 1:
+        assert seen_workers
+    else:
+        assert not seen_workers
+    assert capsys.readouterr().out.count("Scan error: symbol=BAD ") == 1
+
+
+def test_earlier_candidate_charts_ok_and_later_detect_failure_reports_detect_setup(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    universe = [
+        UniverseSymbol("AAA", "US stock", "NASDAQ:AAA", "AAA"),
+        UniverseSymbol("BAD", "US stock", "NASDAQ:BAD", "BAD"),
+        UniverseSymbol("ZZZ", "US stock", "NASDAQ:ZZZ", "ZZZ"),
+    ]
+    series_map = {item.yahoo_symbol: make_flat_series() for item in universe}
+    by_id = {id(candles): sym for sym, candles in series_map.items()}
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: series_map)
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+
+    def fake_detect(candles, _technique, _config, setup):
+        sym = by_id[id(candles)]
+        close = candles[-1].close
+        if sym == "BAD":
+            if setup in {"dd", "fb"}:
+                return VCPEvidence(True, "WAITING", 85, close + 1, close, 1.0, [], ["Direction: Long"], [])
+            if setup == "sb":
+                raise ValueError("later detect fail")
+        if setup == "dd":
+            return VCPEvidence(True, "WAITING", 80, close + 1, close, 1.0, [], ["Direction: Long"], [])
+        return VCPEvidence(False, "rejected", 10, close + 5, close, 5.0, [], ["Direction: Long"], ["review"])
+
+    rendered_calls: list[tuple[str, str]] = []
+
+    def fake_render(result, _candles, chart_dir, _config):
+        rendered_calls.append((result.symbol.symbol, result.setup))
+        return chart_dir / f"{result.symbol.symbol}_{result.setup}.jpg"
+
+    class FakeFuture:
+        def __init__(self, result):
+            self._result = result
+
+        def result(self):
+            return self._result
+
+    class FakeExecutor:
+        def __init__(self, max_workers: int):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def submit(self, fn, *args):
+            return FakeFuture(fn(*args))
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    monkeypatch.setattr(scanner, "render_chart", fake_render)
+    monkeypatch.setattr(scanner, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(scanner, "as_completed", lambda futures: list(reversed(futures)))
+
+    payload = json.loads(
+        scan_market(tmp_path / "detect_fail", technique="nhathoai", setup="all", chart_workers=4).read_text()
+    )
+
+    assert [row["symbol"] for row in payload["candidates"]] == ["AAA", "ZZZ"]
+    bad_rows = [
+        (idx, row)
+        for idx, row in enumerate(payload["rejected"])
+        if row["symbol"] == "BAD"
+    ]
+    assert len(bad_rows) == 1
+    bad_idx, bad_row = bad_rows[0]
+    assert bad_row["evidence"]["status"] == "data_error"
+    assert bad_row["setup"] == "sb"
+    assert bad_row["evidence"]["failures"] == ["ValueError: later detect fail"]
+    assert payload["rejected"][bad_idx - 1]["symbol"] == "AAA"
+    assert payload["rejected"][bad_idx + 1]["symbol"] == "ZZZ"
+    assert [call for call in rendered_calls if call[0] == "BAD"] == [("BAD", "dd"), ("BAD", "fb")]
+    assert capsys.readouterr().out.count("Scan error: symbol=BAD setup=sb ValueError: later detect fail") == 1
+
+
+@pytest.mark.parametrize("scan_fn", [scan_market, scan_all_market])
+@pytest.mark.parametrize("explicit_workers", [None, 1, 3])
+def test_market_scanners_default_and_explicit_chart_workers(
+    tmp_path: Path, monkeypatch, scan_fn, explicit_workers: int | None,
+) -> None:
+    universe = [
+        UniverseSymbol("STOXX50", "Index CFD", "EXNESS:STOXX50", "^STOXX50E"),
+        UniverseSymbol("US500", "Index CFD", "EXNESS:US500", "^GSPC"),
+    ]
+    downloaded = {item.yahoo_symbol: make_flat_series() for item in universe}
+    seen_rrg: list[int | None] = []
+    seen_pattern: list[int] = []
+    real_render_tasks = scanner._render_chart_tasks
+
+    def fake_attach(payload, _out_dir, _timeframe="D1", exness_catalog=None, chart_workers=None):
+        seen_rrg.append(chart_workers)
+        return payload
+
+    def spy_render_tasks(render_tasks, chart_dir, vcp_config, chart_workers=1):
+        seen_pattern.append(chart_workers)
+        return real_render_tasks(render_tasks, chart_dir, vcp_config, chart_workers=1)
+
+    monkeypatch.setenv("CHART_RENDER_WORKERS", "5")
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: downloaded)
+    monkeypatch.setattr("filter_pattern.rrg_dashboard.attach_rrg_references", fake_attach)
+    monkeypatch.setattr(scanner, "_render_chart_tasks", spy_render_tasks)
+    monkeypatch.setattr(scanner, "detect_pattern", lambda c, *_a: VCPEvidence(
+        False, "rejected", 10, c[-1].close + 5, c[-1].close, 5.0, [], [], ["review"],
+    ))
+    monkeypatch.setattr(scanner, "render_chart", lambda result, _c, chart_dir, _cfg: chart_dir / f"{result.symbol.symbol}.jpg")
+
+    out_dir = tmp_path / f"w_{explicit_workers}"
+    if explicit_workers is None:
+        results_path = scan_fn(out_dir)
+    else:
+        results_path = scan_fn(out_dir, chart_workers=explicit_workers)
+
+    payload = json.loads(results_path.read_text())
+    expected_pattern = 1 if explicit_workers is None else explicit_workers
+    assert payload["config"]["chart_workers"] == expected_pattern
+    assert seen_pattern == [expected_pattern]
+    assert seen_rrg == [explicit_workers]
