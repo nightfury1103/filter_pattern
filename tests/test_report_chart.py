@@ -1774,3 +1774,42 @@ def _candidate(symbol: str, setup: str, score: int, status: str) -> dict:
             "prior_uptrend_pct": None,
         },
     }
+
+
+def test_preview_only_chart_is_published_and_linked(tmp_path: Path) -> None:
+    from filter_pattern.cli import main
+
+    site = tmp_path / "public"
+    shard = site / "d1-shards" / "d1-shard-us-stock"
+    chart = shard / "charts" / "AAPL.jpg"
+    preview = chart.parent / "preview" / chart.name
+    preview.parent.mkdir(parents=True)
+    preview_bytes = b"preview only"
+    preview.write_bytes(preview_bytes)
+    row = _candidate("AAPL", "dd", 75, "FAILED")
+    row["chart_path"] = str(chart)
+    payload = result_payload([], [], {"timeframe": "D1"})
+    payload["review_setups"] = [row]
+    results = shard / "results.json"
+    results.write_text(json.dumps(payload))
+
+    output = site / "d1" / "index.html"
+    results_output = site / "d1" / "results.json"
+    assert main(["combine-report", "--inputs", str(results), "--out", str(output),
+                 "--results-out", str(results_output), "--copy-assets", "--paged"]) == 0
+    digest = hashlib.sha256(preview_bytes).hexdigest()[:12]
+    url = f"assets/d1-shard-us-stock/charts/preview/AAPL.{digest}.jpg"
+    published = output.parent / url
+    assert not chart.exists()
+    assert published.read_bytes() == preview_bytes
+    assert published.samefile(preview)
+    assert 'cardPageIndex' in output.read_text()
+    assert f'href="{url}"' in output.read_text()
+    assert f'src="{url}"' in output.read_text()
+    assert "\n" not in results_output.read_text()
+    assert json.loads(results_output.read_text())["review_setups"][0]["chart_path"] == str(published)
+    assert validate_published_site(output.parent)["checked_assets"] == 1
+
+    inline = write_html_report(results, shard / "index.html").read_text()
+    assert 'href="charts/preview/AAPL.jpg"' in inline
+    assert 'data-src="charts/preview/AAPL.jpg"' in inline
