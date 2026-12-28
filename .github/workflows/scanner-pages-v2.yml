@@ -186,6 +186,8 @@ jobs:
             --shard-count "${{ matrix.shard.shard_count }}" \
             --near-match-chart-limit "$NEAR_MATCH_CHART_LIMIT" \
             --chart-workers "$CHART_RENDER_WORKERS" \
+            --preview-only-reviews \
+            --no-html \
             --previous-results "public/previous/d1-shard-${{ matrix.shard.id }}.json"
 
       - name: Upload D1 shard report artifact
@@ -283,6 +285,8 @@ jobs:
             --shard-count "${{ matrix.shard.shard_count }}" \
             --near-match-chart-limit "$NEAR_MATCH_CHART_LIMIT" \
             --chart-workers "$CHART_RENDER_WORKERS" \
+            --preview-only-reviews \
+            --no-html \
             --previous-results "public/previous/h4-shard-${{ matrix.shard.id }}.json"
 
       - name: Upload H4 shard report artifact
@@ -290,6 +294,34 @@ jobs:
         with:
           name: h4-shard-${{ matrix.shard.id }}
           path: public/h4-shards/h4-shard-${{ matrix.shard.id }}
+          if-no-files-found: error
+
+  compass:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'scanner-trigger')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout scanner source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install scanner
+        run: python -m pip install -e .
+
+      - name: Refresh experimental D1 Market Compass
+        timeout-minutes: 10
+        run: python -m filter_pattern.compass_publish --out public/compass
+
+      - name: Upload Market Compass artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: market-compass
+          path: public/compass
           if-no-files-found: error
 
   deploy:
@@ -300,6 +332,7 @@ jobs:
     needs:
       - scan_d1_shard
       - scan_h4_shard
+      - compass
     if: ${{ always() && (needs.scan_d1_shard.result == 'success' || needs.scan_d1_shard.result == 'skipped') && (needs.scan_h4_shard.result == 'success' || needs.scan_h4_shard.result == 'skipped') && (needs.scan_d1_shard.result == 'success' || needs.scan_h4_shard.result == 'success') }}
     environment:
       name: github-pages
@@ -318,9 +351,13 @@ jobs:
       - name: Install scanner
         run: python -m pip install -e .
 
-      - name: Refresh experimental D1 Market Compass
-        timeout-minutes: 10
-        run: python -m filter_pattern.compass_publish --out public/compass
+      - name: Download Market Compass artifact
+        if: needs.compass.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: market-compass
+          path: public/compass
 
       - name: Remove stale D1 files before artifact restore
         if: needs.scan_d1_shard.result == 'success'
@@ -360,12 +397,13 @@ jobs:
             exit 1
           fi
           mkdir -p scanner-state/d1
+          D1_STATE_ARGS=()
           for input in "${D1_INPUTS[@]}"; do
-            shard_name="$(basename "$(dirname "$input")")"
-            python -m filter_pattern.cli watchlist-state \
-              --input "$input" \
-              --out "scanner-state/d1/${shard_name}.json"
+            D1_STATE_ARGS+=(--input "$input")
           done
+          python -m filter_pattern.cli watchlist-state \
+            "${D1_STATE_ARGS[@]}" \
+            --out-dir scanner-state/d1
           python -m filter_pattern.cli combine-report \
             --inputs "${D1_INPUTS[@]}" \
             --out public/d1/index.html \
@@ -374,7 +412,8 @@ jobs:
             --stockcharts-debug public/debug/stockcharts.json \
             --exness-debug public/debug/exness_stocks.json \
             --stockcharts-relay "$RUNNER_TEMP/stockcharts_rrg.json" \
-            --copy-assets
+            --copy-assets \
+            --paged
           rm -rf public/d1-shards
 
       - name: Remove stale H4 files before artifact restore
@@ -405,17 +444,19 @@ jobs:
             exit 1
           fi
           mkdir -p scanner-state/h4
+          H4_STATE_ARGS=()
           for input in "${H4_INPUTS[@]}"; do
-            shard_name="$(basename "$(dirname "$input")")"
-            python -m filter_pattern.cli watchlist-state \
-              --input "$input" \
-              --out "scanner-state/h4/${shard_name}.json"
+            H4_STATE_ARGS+=(--input "$input")
           done
+          python -m filter_pattern.cli watchlist-state \
+            "${H4_STATE_ARGS[@]}" \
+            --out-dir scanner-state/h4
           python -m filter_pattern.cli combine-report \
             --inputs "${H4_INPUTS[@]}" \
             --out public/h4/index.html \
             --results-out public/h4/results.json \
-            --copy-assets
+            --copy-assets \
+            --paged
           rm -rf public/h4-shards
 
       - name: Build site entry report

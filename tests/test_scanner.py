@@ -1092,3 +1092,140 @@ def test_dropped_stock_gets_catalogue_sector_and_badge(tmp_path, monkeypatch, sc
         'article[data-status="dropped"][data-symbol="PDD"]'
     )
     assert card.select_one(".sector-badge").get_text() == "Consumer Discretionary"
+
+
+def test_scan_all_market_no_html_skips_index_html(tmp_path: Path, monkeypatch) -> None:
+    from filter_pattern.cli import main
+
+    monkeypatch.setattr(
+        "filter_pattern.scanner.load_yahoo_ohlcv_many",
+        lambda symbols, period="2y", timeframe="D1": {
+            symbol: make_series([20, 12, 6], current_close=96, late_volume=80_000) for symbol in symbols
+        },
+    )
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+
+    out_dir = tmp_path / "shard"
+    rc = main(["scan-all-market", "--out", str(out_dir), "--limit", "1", "--no-html"])
+
+    assert rc == 0
+    assert (out_dir / "results.json").exists()
+    assert not (out_dir / "index.html").exists()
+
+
+def test_preview_only_reviews_writes_preview_only_for_reviews_and_both_for_candidates(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    universe = [
+        UniverseSymbol("CAND", "US stock", "NASDAQ:CAND", "CAND"),
+        UniverseSymbol("REVW", "US stock", "NASDAQ:REVW", "REVW"),
+    ]
+    cand_candles = make_series([20, 12, 6], current_close=96, late_volume=80_000)
+    rev_candles = make_series([20, 12, 6], current_close=96, late_volume=80_000)
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: {"CAND": cand_candles, "REVW": rev_candles})
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+
+    def detect_split(c, _technique, _config, _setup):
+        qualified = c is cand_candles
+        return VCPEvidence(
+            qualified=qualified, status="WAITING" if qualified else "rejected",
+            score=90 if qualified else 50, pivot=100, current_close=96, distance_to_pivot_pct=4,
+            contractions=[], reasons=["Direction: Long"], failures=[] if qualified else ["review"],
+        )
+
+    monkeypatch.setattr(scanner, "detect_pattern", detect_split)
+    payload = json.loads(
+        scan_market(
+            tmp_path / "preview-only", technique="nhathoai", setup="rb", preview_only_reviews=True,
+        ).read_text()
+    )
+    cand_path = Path(payload["candidates"][0]["chart_path"])
+    rev_path = Path(payload["review_setups"][0]["chart_path"])
+    assert cand_path.exists()
+    assert (cand_path.parent / "preview" / cand_path.name).exists()
+    assert not rev_path.exists()
+    assert (rev_path.parent / "preview" / rev_path.name).exists()
+
+    default_payload = json.loads(
+        scan_market(tmp_path / "default-both", technique="nhathoai", setup="rb").read_text()
+    )
+    default_cand = Path(default_payload["candidates"][0]["chart_path"])
+    default_rev = Path(default_payload["review_setups"][0]["chart_path"])
+    assert default_cand.exists()
+    assert (default_cand.parent / "preview" / default_cand.name).exists()
+    assert default_rev.exists()
+    assert (default_rev.parent / "preview" / default_rev.name).exists()
+
+
+def test_parallel_candidate_rendering_preserves_order_and_isolates_failure(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    seen: dict[str, object] = {}
+
+    class FakeFuture:
+        def __init__(self, result):
+            self._result = result
+
+        def result(self):
+            return self._result
+
+    class FakeExecutor:
+        def __init__(self, max_workers: int):
+            seen["max_workers"] = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def submit(self, fn, *args):
+            seen["submit_count"] = int(seen.get("submit_count", 0)) + 1
+            return FakeFuture(fn(*args))
+
+    universe = [
+        UniverseSymbol("AAA", "US stock", "NASDAQ:AAA", "AAA"),
+        UniverseSymbol("BAD", "US stock", "NASDAQ:BAD", "BAD"),
+        UniverseSymbol("CCC", "US stock", "NASDAQ:CCC", "CCC"),
+    ]
+    series_map = {item.yahoo_symbol: make_flat_series() for item in universe}
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: series_map)
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+    monkeypatch.setattr(scanner, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(scanner, "as_completed", lambda futures: list(reversed(futures)))
+
+    scores = {id(series_map["AAA"]): 95, id(series_map["BAD"]): 90, id(series_map["CCC"]): 85}
+
+    def fake_detect(c, _technique, _config, setup):
+        return VCPEvidence(
+            qualified=True, status="WAITING", score=scores[id(c)] if setup == "dd" else scores[id(c)] - 1,
+            pivot=c[-1].close + 1, current_close=c[-1].close, distance_to_pivot_pct=1,
+            contractions=[], reasons=["Direction: Long"], failures=[],
+        )
+
+    def fake_render(result, _candles, chart_dir, _config):
+        if result.symbol.symbol == "BAD" and result.setup == "sb":
+            raise RuntimeError("boom")
+        return chart_dir / f"{result.symbol.symbol}_{result.setup}.jpg"
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    monkeypatch.setattr(scanner, "render_chart", fake_render)
+
+    payload = json.loads(
+        scan_market(tmp_path / "parallel", technique="nhathoai", setup="all", chart_workers=3).read_text()
+    )
+
+    assert seen["max_workers"] == 3
+    assert [(row["symbol"], row["evidence"]["score"]) for row in payload["candidates"][:2]] == [
+        ("AAA", 95), ("AAA", 94),
+    ]
+    assert [row["symbol"] for row in payload["candidates"]] == ["AAA"] * 9 + ["CCC"] * 9
+    assert all(row["chart_path"] for row in payload["candidates"])
+    failed = [row for row in payload["rejected"] if row["symbol"] == "BAD"]
+    assert len(failed) == 1
+    assert failed[0]["setup"] == "sb"
+    assert failed[0]["evidence"]["status"] == "data_error"
+    assert failed[0]["evidence"]["failures"] == ["RuntimeError: boom"]
+    assert capsys.readouterr().out.count("Scan error: symbol=BAD setup=sb RuntimeError: boom") == 1

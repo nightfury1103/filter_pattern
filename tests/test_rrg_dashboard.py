@@ -728,3 +728,61 @@ def test_exness_sector_members_include_non_sp500_catalogue_stocks():
         {"Symbol": "ANT", "GICS Sector": "Information Technology"},
         {"Symbol": "BRK.B", "GICS Sector": "Financials"},
     ]
+
+
+def test_rrg_proof_rendering_uses_process_pool_and_isolates_errors(tmp_path, monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    class FakeFuture:
+        def __init__(self, result):
+            self._result = result
+
+        def result(self):
+            return self._result
+
+    class FakeExecutor:
+        def __init__(self, max_workers: int):
+            seen["max_workers"] = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def submit(self, fn, *args):
+            seen["submit_count"] = int(seen.get("submit_count", 0)) + 1
+            return FakeFuture(fn(*args))
+
+    def make_sel(symbol: str) -> RRGSelection:
+        return RRGSelection(
+            symbol=symbol, sector="Commodity", benchmark="$ONE",
+            latest={"x": 101.0, "y": 102.0},
+            intent={"quadrant": "LEADING", "dx1": 0.2, "dy1": 0.4, "dx2": 0.1, "dy2": 0.2, "two_steps_down": False},
+            sector_latest={}, sector_intent={},
+            rrg_series=[{"x": 99.8, "y": 99.9}, {"x": 101.0, "y": 102.0}],
+        )
+
+    rows = [
+        {"symbol": sym, "market": "Commodity", "setup": "rb", "evidence": {"score": 90, "status": "WAITING"}}
+        for sym in ("GOLD", "FAIL", "OIL")
+    ]
+    monkeypatch.setattr(rrg_dashboard, "ProcessPoolExecutor", FakeExecutor)
+    monkeypatch.setattr(rrg_dashboard, "as_completed", lambda futures: list(reversed(futures)))
+    monkeypatch.setattr(rrg_dashboard, "_commodity_rrg_references", lambda symbols, _market: {s: make_sel(s) for s in symbols})
+
+    def fake_render(selected, _selections, out_dir):
+        if selected.symbol == "FAIL":
+            raise RuntimeError("render failed")
+        return out_dir / f"{selected.symbol.lower()}-rrg-proof.jpg"
+
+    monkeypatch.setattr(rrg_dashboard, "_render_stock_rrg_proof", fake_render)
+
+    payload = rrg_dashboard.attach_rrg_references({"candidates": rows}, tmp_path, "D1", chart_workers=2)
+
+    assert seen["max_workers"] == 2
+    assert seen["submit_count"] == 3
+    assert rows[0]["rrg"]["rrg_chart_path"].endswith("gold-rrg-proof.jpg")
+    assert "rrg" not in rows[1]
+    assert rows[2]["rrg"]["rrg_chart_path"].endswith("oil-rrg-proof.jpg")
+    assert any("FAIL: render failed" in err for err in payload["rrg_reference"]["errors"])
