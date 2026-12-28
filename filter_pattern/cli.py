@@ -293,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     combine_parser.add_argument("--out", required=True, help="combined HTML output path")
     combine_parser.add_argument("--results-out", help="optional combined results.json output path")
     combine_parser.add_argument("--copy-assets", action="store_true", help="copy referenced chart assets next to the combined report")
+    combine_parser.add_argument("--paged", action="store_true", help="paginate cards on the published report")
     combine_parser.add_argument("--sector-benchmarks", help="Market Compass results.json for benchmark closes")
     combine_parser.add_argument(
         "--stockcharts-debug", help="refresh the D1 Market RRG Overview and write StockCharts diagnostics to this JSON path",
@@ -304,8 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         "watchlist-state",
         help="extract compact previous-run state from a results.json file",
     )
-    state_parser.add_argument("--input", required=True, help="results.json path")
-    state_parser.add_argument("--out", required=True, help="compact state output path")
+    state_parser.add_argument("--input", action="extend", nargs="+", required=True, help="results.json inputs")
+    state_output = state_parser.add_mutually_exclusive_group(required=True)
+    state_output.add_argument("--out", help="compact state output path for a single input")
+    state_output.add_argument("--out-dir", help="write one state file per input parent directory")
 
     site_index_parser = subparsers.add_parser(
         "site-index",
@@ -316,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
 
     validate_site_parser = subparsers.add_parser(
         "validate-site",
-        help="verify published size and every local chart asset reference",
+        help="verify published size, card fragments and local chart assets",
     )
     validate_site_parser.add_argument("--root", required=True, help="published site root")
     validate_site_parser.add_argument("--max-bytes", type=int, default=DEFAULT_SITE_SIZE_LIMIT_BYTES)
@@ -495,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "combine-report":
             options = {}
+            if args.paged:
+                options["paged"] = True
             if args.sector_benchmarks:
                 options["sector_benchmarks_path"] = args.sector_benchmarks
             if args.stockcharts_debug:
@@ -511,8 +516,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {output_path}")
             return 0
         if args.command == "watchlist-state":
-            output_path = write_watchlist_state(args.input, args.out)
-            print(f"Wrote {output_path}")
+            if args.out:
+                if len(args.input) != 1:
+                    raise ValueError("--out requires exactly one --input")
+                outputs = [Path(args.out)]
+            else:
+                names = [Path(source).absolute().parent.name for source in args.input]
+                if len(names) != len(set(names)):
+                    raise ValueError("--out-dir requires distinct input parent directory names")
+                outputs = [Path(args.out_dir) / f"{name}.json" for name in names]
+            for source, output in zip(args.input, outputs):
+                print(f"Wrote {write_watchlist_state(source, output)}")
             return 0
         if args.command == "site-index":
             output_path = write_site_index(args.inputs, args.out)

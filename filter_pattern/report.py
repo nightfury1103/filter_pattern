@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 from collections import defaultdict
 from datetime import datetime, timezone
 from html import escape
 from html.parser import HTMLParser
+from os import link
 from os.path import relpath
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
@@ -22,6 +24,13 @@ REVIEW_SETUP_LIMIT = 5000
 REVIEW_FULL_CARD_LIMIT = 300
 ASSET_HASH_LENGTH = 12
 DEFAULT_SITE_SIZE_LIMIT_BYTES = 1_000_000_000
+PAGE_CARD_COUNT = 12
+FRAGMENT_CARD_COUNT = 150
+CARD_DATA_KEYS = (
+    "timeframe", "market", "status", "exness", "technique", "setup", "direction",
+    "emaSide", "change", "score", "sector", "symbol", "symbols",
+)
+CARD_DATA_ATTRIBUTES = tuple("data-" + key.replace("emaSide", "ema-side") for key in CARD_DATA_KEYS)
 
 
 def write_html_report(results_path: str | Path, output_path: str | Path) -> Path:
@@ -104,7 +113,7 @@ def write_combined_results_json(
     if copy_assets:
         materialize_combined_assets(payload, Path(asset_root) if asset_root is not None else output_file.parent)
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(json.dumps(payload, indent=2))
+    output_file.write_text(_compact_json(payload))
     return output_file
 
 
@@ -117,6 +126,7 @@ def write_combined_outputs(
     stockcharts_debug_path: str | Path | None = None,
     stockcharts_relay_path: str | Path | None = None,
     exness_debug_path: str | Path | None = None,
+    paged: bool = False,
 ) -> tuple[Path, Path | None]:
     html_output = Path(html_output_path)
     payload = combined_result_payload(results_paths, sector_benchmarks_path)
@@ -147,13 +157,13 @@ def write_combined_outputs(
         debug_output.parent.mkdir(parents=True, exist_ok=True)
         debug_output.write_text(json.dumps(payload["exness_stocks"], indent=2), encoding="utf-8")
     if copy_assets:
-        materialize_combined_assets(payload, html_output.parent)
+        materialize_combined_assets(payload, html_output.parent, link_shard_assets=True)
     results_output = None
     if results_output_path is not None:
         results_output = Path(results_output_path)
         results_output.parent.mkdir(parents=True, exist_ok=True)
-        results_output.write_text(json.dumps(payload, indent=2))
-    return write_html_payload(payload, html_output), results_output
+        results_output.write_text(_compact_json(payload))
+    return write_html_payload(payload, html_output, paged=paged), results_output
 
 
 def write_site_index(results_paths: list[str | Path], output_path: str | Path) -> Path:
@@ -249,7 +259,10 @@ def validate_published_site(
     for html_file in root.rglob("*.html"):
         parser = _AssetReferenceParser()
         parser.feed(html_file.read_text())
-        for reference in parser.references:
+        references = parser.references
+        if parser.card_index is not None:
+            references.extend(_validate_card_fragments(html_file, parser))
+        for reference in references:
             asset_path = _html_asset_path(reference, html_file.parent, root)
             if asset_path is None:
                 continue
@@ -272,14 +285,68 @@ def validate_published_site(
 
 
 class _AssetReferenceParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, fragment: bool = False) -> None:
         super().__init__()
         self.references: list[str] = []
+        self.card_index: str | None = None
+        self.filterable_count = 0
+        self._reading_index = False
+        self._fragment = fragment
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if attributes.get("data-filterable") == "true":
+            self.filterable_count += 1
+        if tag == "script" and attributes.get("id") == "cardPageIndex":
+            self.card_index = ""
+            self._reading_index = True
         for name, value in attrs:
-            if name in {"href", "src", "data-src"} and value and "assets/" in value:
+            if not value or name not in {"href", "src", "data-src"}:
+                continue
+            if "assets/" in value or (
+                self._fragment and (tag == "img" or Path(urlsplit(value).path).suffix.lower() in
+                                    {".jpg", ".jpeg", ".png", ".svg", ".webp", ".gif"})
+            ):
                 self.references.append(value)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self._reading_index = False
+
+    def handle_data(self, data: str) -> None:
+        if self._reading_index:
+            self.card_index = (self.card_index or "") + data
+
+
+def _validate_card_fragments(html_file: Path, page: _AssetReferenceParser) -> list[str]:
+    index = json.loads(page.card_index)
+    references = []
+    counts = []
+    for number, name in enumerate(index["fragments"]):
+        match = re.fullmatch(rf"cards/{number:03d}\.([0-9a-f]{{{ASSET_HASH_LENGTH}}})\.json", name)
+        if not match:
+            raise ValueError(f"Invalid card fragment name in {html_file}: {name}")
+        path = html_file.parent / name
+        if not path.is_file():
+            raise ValueError(f"Missing card fragment: {path}")
+        contents = path.read_bytes()
+        if hashlib.sha256(contents).hexdigest()[:ASSET_HASH_LENGTH] != match[1]:
+            raise ValueError(f"Card fragment hash mismatch: {path}")
+        cards = json.loads(contents)
+        if not isinstance(cards, list) or not all(isinstance(card, str) for card in cards):
+            raise ValueError(f"Invalid card fragment: {path}")
+        parser = _AssetReferenceParser(fragment=True)
+        for card in cards:
+            parser.feed(card)
+        if parser.filterable_count != len(cards):
+            raise ValueError(f"Invalid card count in fragment: {path}")
+        counts.append(len(cards))
+        references.extend(parser.references)
+    positions = [(record[1], record[2]) for record in index["records"] if record[1] != -1]
+    expected = [(fragment, offset) for fragment, count in enumerate(counts) for offset in range(count)]
+    if positions != expected or len(index["records"]) != page.filterable_count + sum(counts):
+        raise ValueError(f"Card fragment count does not match the index in {html_file}")
+    return references
 
 
 def _html_asset_path(reference: str, report_dir: Path, site_root: Path) -> Path | None:
@@ -388,7 +455,9 @@ def combined_result_payload(
     return payload
 
 
-def materialize_combined_assets(payload: dict, output_dir: str | Path) -> dict:
+def materialize_combined_assets(
+    payload: dict, output_dir: str | Path, *, link_shard_assets: bool = False,
+) -> dict:
     base_dir = Path(output_dir)
     full_chart_sources, preview_chart_sources, rrg_sources = _published_asset_sources(payload)
     copied: dict[Path, Path] = {}
@@ -406,39 +475,48 @@ def materialize_combined_assets(payload: dict, output_dir: str | Path) -> dict:
         if key == "rrg_chart_path" and source_key not in rrg_sources:
             container[key] = ""
             continue
-        if not source.exists():
+        destination = _combined_asset_destination(source, base_dir)
+        preview = _preview_path(str(source))
+        if key == "chart_path" and not source.is_file() and preview is not None and preview.is_file():
+            source = preview
+            destination = destination.parent / "preview" / destination.name
+            preview = None
+        if not source.is_file():
             container[key] = ""
             continue
         if source_key in copied:
             container[key] = str(copied[source_key])
             continue
-        destination = _combined_asset_destination(source, base_dir)
         if source.resolve() != destination.resolve():
             destination = _content_hashed_path(destination, source)
 
-        if key == "chart_path" and source_key in preview_chart_sources and source_key not in full_chart_sources:
-            preview_source = _preview_path(str(source))
-            copy_source = preview_source if preview_source is not None and preview_source.exists() else source
+        if key == "chart_path" and source_key in preview_chart_sources and source.parent.name != "preview":
+            copy_source = preview if preview is not None and preview.is_file() else source
             destination = destination.parent / "preview" / destination.name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if copy_source.resolve() != destination.resolve():
-                shutil.copy2(copy_source, destination)
-            copied[source_key] = destination
-            container[key] = str(destination)
-            continue
-
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.resolve() != destination.resolve():
-            shutil.copy2(source, destination)
-        preview = _preview_path(str(source))
-        if preview is not None and preview.exists():
-            preview_destination = destination.parent / "preview" / destination.name
-            preview_destination.parent.mkdir(parents=True, exist_ok=True)
-            if preview.resolve() != preview_destination.resolve():
-                shutil.copy2(preview, preview_destination)
+            _publish_asset(copy_source, destination, base_dir, link_shard_assets)
+        else:
+            _publish_asset(source, destination, base_dir, link_shard_assets)
+            if preview is not None and preview.is_file():
+                preview_destination = destination.parent / "preview" / destination.name
+                _publish_asset(preview, preview_destination, base_dir, link_shard_assets)
         copied[source_key] = destination
         container[key] = str(destination)
     return payload
+
+
+def _publish_asset(source: Path, destination: Path, base_dir: Path, link_shard_assets: bool) -> None:
+    if source.resolve() == destination.resolve():
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shard_dirs = (base_dir.resolve().with_name(f"{name}-shards") for name in ("d1", "h4"))
+    if link_shard_assets and any(source.resolve().is_relative_to(directory) for directory in shard_dirs):
+        try:
+            link(source, destination)
+            return
+        except OSError:
+            if destination.exists() and source.samefile(destination):
+                return
+    shutil.copy2(source, destination)
 
 
 def _published_asset_sources(payload: dict) -> tuple[set[Path], set[Path], set[Path]]:
@@ -467,7 +545,94 @@ def _content_hashed_path(destination: Path, source: Path) -> Path:
     return destination.with_name(f"{destination.stem}.{digest}{destination.suffix.lower()}")
 
 
-def write_html_payload(payload: dict, output_path: str | Path) -> Path:
+def _compact_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+class _CardDatasetParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if attributes.get("data-filterable") == "true":
+            self.rows.append([attributes.get(name) or "" for name in CARD_DATA_ATTRIBUTES])
+
+
+class _PagedCards:
+    def __init__(self, coverage: str) -> None:
+        parser = _CardDatasetParser()
+        parser.feed(coverage)
+        self.records = [[None, -1, offset, *data] for offset, data in enumerate(parser.rows)]
+        self.fragments: list[str] = []
+        self.replacements: dict[str, str] = {}
+        self.first_chart = True
+
+    def render(self, section: str, cards: list[str]) -> str:
+        if not cards:
+            return ""
+        inline = []
+        for offset, card in enumerate(cards):
+            parser = _CardDatasetParser()
+            parser.feed(card.split(">", 1)[0] + ">")
+            fragment, position = (-1, offset) if offset < PAGE_CARD_COUNT else (
+                divmod(len(self.fragments), FRAGMENT_CARD_COUNT)
+            )
+            self.records.append([section, fragment, position, *parser.rows[0]])
+            card_html = re.sub(r'<noscript><img [^>]*></noscript>', '', card)
+            if fragment >= 0:
+                self.fragments.append(card_html)
+            else:
+                if self.first_chart and 'class="lazy-chart" data-src=' in card_html:
+                    card_html = card_html.replace('class="lazy-chart" data-src=', 'class="lazy-chart" src=')
+                    card_html = card_html.replace('loading="lazy"', 'loading="eager" fetchpriority="high"')
+                    self.first_chart = False
+                inline.append(card_html)
+        joined = "\n".join(inline)
+        html = (
+            f'<div data-card-section="{section}"><div data-card-list>{joined}</div>'
+            '<div data-card-sentinel>'
+            '<button type="button" class="show-more" hidden>Show more</button>'
+            '<span data-card-message role="status"></span></div></div>'
+        )
+        self.replacements[html] = "\n".join(cards)
+        return html
+
+    def heading_count(self, section: str, count: int) -> str:
+        html = f'<span data-card-count="{section}"> ({count})</span>'
+        self.replacements[html] = ""
+        return html
+
+    def write_index(self, report_dir: Path) -> str:
+        names = []
+        if self.fragments:
+            (report_dir / "cards").mkdir(exist_ok=True)
+        for start in range(0, len(self.fragments), FRAGMENT_CARD_COUNT):
+            serialized = _compact_json(self.fragments[start:start + FRAGMENT_CARD_COUNT]).encode("utf-8")
+            digest = hashlib.sha256(serialized).hexdigest()[:ASSET_HASH_LENGTH]
+            name = f"cards/{len(names):03d}.{digest}.json"
+            (report_dir / name).write_bytes(serialized)
+            names.append(name)
+        columns = ("section", "fragment", "offset", *CARD_DATA_KEYS)
+        dictionaries = {}
+        for i, key in enumerate(columns):
+            if key in {"fragment", "offset", "score", "symbol", "symbols"}:
+                continue
+            codes = dict.fromkeys(row[i] for row in self.records)
+            for code, value in enumerate(codes):
+                codes[value] = code
+            dictionaries[key] = list(codes)
+            for row in self.records:
+                row[i] = codes[row[i]]
+        index = _compact_json({
+            "keys": CARD_DATA_KEYS, "dictionaries": dictionaries, "records": self.records, "fragments": names,
+        })
+        index = index.replace("<", r"\u003c")
+        return f'<script type="application/json" id="cardPageIndex">{index}</script>'
+
+
+def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = False) -> Path:
     output_file = Path(output_path)
     if catalogue := payload.get("exness_stocks"):
         symbols = set(catalogue["symbols"])
@@ -524,27 +689,40 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
         for change in _changes_in_rows(candidates, dropped)
     )
 
-    rows = "\n".join(_candidate_card(candidate, output_file.parent, sector_quadrants) for candidate in candidates)
+    coverage_rows = _coverage_section(scanned_by_market, data_errors_by_market, payload.get("exness_stocks") if timeframe == "D1" else None)
+    pages = _PagedCards(coverage_rows) if paged else None
+    card_sections = {
+        "warning": [_trigger_warning_card(item, output_file.parent, sector_quadrants) for item in trigger_warnings],
+        "qualified": [_candidate_card(item, output_file.parent, sector_quadrants) for item in candidates],
+        "dropped": [_dropped_card(item, sector_quadrants) for item in dropped],
+        "review": [
+            _review_setup_card(item, output_file.parent, sector_quadrants) for item in full_review_setups
+        ] + [
+            _compact_review_setup_card(item, output_file.parent, sector_quadrants) for item in compact_review_setups
+        ],
+        "near": [_near_match_card(item, output_file.parent, sector_quadrants) for item in near_matches],
+        "not_configured": [_not_configured_card(item, sector_quadrants) for item in not_configured],
+    }
+    section_html = {
+        section: pages.render(section, cards) if pages else "\n".join(cards)
+        for section, cards in card_sections.items()
+    }
+    counts = {section: pages.heading_count(section, len(cards)) if pages else "" for section, cards in card_sections.items()}
+    rows = section_html["qualified"]
     setup = payload.get("config", {}).get("setup", "all")
     if not rows:
         rows = (
             f'<section class="empty">No qualified {escape(timeframe)} {escape(str(payload.get("config", {}).get("technique", "vcp")))} '
             f'candidate(s) found.</section>'
         )
-    near_rows = "\n".join(_near_match_card(candidate, output_file.parent, sector_quadrants) for candidate in near_matches)
+    near_rows = section_html["near"]
     if near_rows:
         near_rows = f"""
-    <h2>Near Matches</h2>
+    <h2>Near Matches{counts["near"]}</h2>
     <p class="section-note">These are not qualified entry setups. They passed many checks but failed at least one strict setup rule.</p>
     {near_rows}
 """
-    full_review_rows = "\n".join(
-        _review_setup_card(candidate, output_file.parent, sector_quadrants) for candidate in full_review_setups
-    )
-    compact_review_rows = "\n".join(
-        _compact_review_setup_card(candidate, output_file.parent, sector_quadrants) for candidate in compact_review_setups
-    )
-    review_rows = "\n".join(part for part in (full_review_rows, compact_review_rows) if part)
+    review_rows = section_html["review"]
     if review_rows:
         compact_note = ""
         if compact_review_setups:
@@ -554,29 +732,28 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
                 'Every review remains searchable and filterable, with complete evaluation details in <a href="results.json">results.json</a>.'
             )
         review_rows = f"""
-    <h2>Continue Watching</h2>
+    <h2>Continue Watching{counts["review"]}</h2>
     <p class="section-note">These rejected, failed, late, or already-triggered structures still have recognizable pattern context. Keep them visible for manual lifecycle review because a setup can rebuild and trigger again.{compact_note}</p>
     {review_rows}
 """
-    warning_rows = "\n".join(_trigger_warning_card(item, output_file.parent, sector_quadrants) for item in trigger_warnings)
+    warning_rows = section_html["warning"]
     if warning_rows:
         warning_rows = f"""
-    <h2>Near Break / Trigger Warnings</h2>
+    <h2>Near Break / Trigger Warnings{counts["warning"]}</h2>
     <p class="section-note">Symbols whose current price is close to the trigger/pivot, or whose setup has just triggered. Strict-failed rows remain manual-review only.</p>
     {warning_rows}
 """
-    not_configured_rows = "\n".join(_not_configured_card(item, sector_quadrants) for item in not_configured)
+    not_configured_rows = section_html["not_configured"]
     if not_configured_rows:
         not_configured_rows = f"""
-    <h2>Not Configured</h2>
+    <h2>Not Configured{counts["not_configured"]}</h2>
     <p class="section-note">These setup buckets were evaluated as placeholders. They are shown so setup filtering is visible before exact rules are implemented.</p>
     {not_configured_rows}
 """
-    coverage_rows = _coverage_section(scanned_by_market, data_errors_by_market, payload.get("exness_stocks") if timeframe == "D1" else None)
-    dropped_rows = "\n".join(_dropped_card(item, sector_quadrants) for item in dropped)
+    dropped_rows = section_html["dropped"]
     if dropped_rows:
         dropped_rows = f"""
-    <h2>Dropped Since Last Run</h2>
+    <h2>Dropped Since Last Run{counts["dropped"]}</h2>
     <p class="section-note">These were qualified in the previous run but are no longer on the active watchlist.</p>
     {dropped_rows}
 """
@@ -611,12 +788,21 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     dropped_count = len(dropped)
     changed_count = sum(int(change_counts.get(key, 0)) for key in ("NEW", "TRIGGERED", "IMPROVED", "WEAKER", "STATUS_CHANGED"))
 
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    page_index = pages.write_index(output_file.parent) if pages else ""
+    offline_path = output_file.with_name(f"{output_file.stem}.offline.html")
+    offline_href = _compact_json(quote(offline_path.name))
+    file_redirect = (
+        f'<script>if (location.protocol === "file:") location.replace({offline_href});</script>' if pages else ""
+    )
+    paged_note = '<noscript>Enable JavaScript to filter and load more report cards.</noscript>' if pages else ""
     html = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escape(timeframe)} Pattern Scanner Report</title>
+  {file_redirect}
   <style>
     :root {{
       color-scheme: light dark;
@@ -1172,6 +1358,17 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       content-visibility: auto;
       contain-intrinsic-size: auto 720px;
     }}
+    .show-more {{
+      padding: 8px 14px;
+      margin-bottom: 12px;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius);
+      background: var(--panel);
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }}
+    [data-card-message] {{ margin-inline-start: 8px; color: var(--muted); }}
     article.compact-review {{
       contain-intrinsic-size: auto 680px;
       margin-bottom: 10px;
@@ -1747,11 +1944,12 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       {sector_charts if timeframe != "D1" else ""}
       <div id="filterCount" class="filter-count" aria-live="polite"></div>
       {sector_status_card}
+      {paged_note}
       <div class="layout">
         <section class="main-column">
           {coverage_rows}
           {warning_rows}
-          <h2>Candidates</h2>
+          <h2>Candidates{counts["qualified"]}</h2>
           {rows}
           {dropped_rows}
           {review_rows}
@@ -1761,6 +1959,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       </div>
     </main>
   </div>
+  {page_index}
   <script>
     const search = document.getElementById('search');
     const timeframeFilter = document.getElementById('timeframeFilter');
@@ -1768,7 +1967,7 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     const sectorFilter = document.getElementById('sectorFilter');
     const sectorCharts = document.querySelectorAll('[data-sector-market]');
     const stockRrgRows = document.querySelectorAll('[data-stock-rrg-section]');
-    const sectorActions = document.querySelectorAll('[data-sector-action]');
+    const sectorActions = document.querySelectorAll('[data-sector-action]:not(.sector-badge)');
     const sectorStatusCard = document.getElementById('sectorStatusCard');
     const sectorSeriesByKey = new Map();
     for (const seriesEl of document.querySelectorAll('.sector-series[data-sector-action]')) {{
@@ -1792,7 +1991,11 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
     const dedupFilter = document.getElementById('dedupFilter');
     const filterCount = document.getElementById('filterCount');
     const coverageSection = document.getElementById('coverageSection');
-    const filterable = Array.from(document.querySelectorAll('[data-filterable="true"]'));
+    const pageIndex = document.getElementById('cardPageIndex');
+    const cardPage = pageIndex ? JSON.parse(pageIndex.textContent) : null;
+    const filterable = cardPage
+      ? pagedRecords(cardPage)
+      : Array.from(document.querySelectorAll('[data-filterable="true"]'), recordFromElement);
     let imageObserver = null;
 
     function loadDeferredImage(image) {{
@@ -1869,6 +2072,36 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       }}
     }}
 
+    function recordFromElement(element) {{
+      const dataset = element.dataset;
+      return {{
+        dataset, element,
+        isCard: element.classList.contains('result-card'),
+        searchText: (dataset.symbols || element.textContent || '').toLowerCase()
+      }};
+    }}
+
+    function pagedRecords(index) {{
+      const coverage = coverageSection.querySelectorAll('[data-filterable="true"]');
+      const inline = new Map(Array.from(document.querySelectorAll('[data-card-section]'), section => [
+        section.dataset.cardSection, section.querySelector('[data-card-list]').children
+      ]));
+      return index.records.map(([sectionCode, fragment, offset, ...values]) => {{
+        const section = index.dictionaries.section[sectionCode];
+        const dataset = {{}};
+        index.keys.forEach((key, i) => {{
+          const dictionary = index.dictionaries[key];
+          dataset[key] = dictionary ? dictionary[values[i]] : values[i];
+        }});
+        const element = section === null ? coverage[offset]
+          : fragment === -1 ? inline.get(section)[offset] : null;
+        return {{
+          section, fragment, offset, dataset, element, isCard: section !== null,
+          searchText: dataset.symbols.toLowerCase()
+        }};
+      }});
+    }}
+
     function dedupRank(node) {{
       const statusPriority = {{
         qualified: 6,
@@ -1896,7 +2129,71 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       return candidateRank.score > currentRank.score;
     }}
 
+    function matchRecords(records, filters, sectorsByQuadrant) {{
+      const {{text, timeframe, market, sector, broker, status, technique, setup, direction, change, minimumScore, dedupMode}} = filters;
+      const filtersActive = Boolean(text) || timeframe !== 'all' || market !== 'all' || sector !== 'all' || broker !== 'all' || status !== 'all' || technique !== 'all' || setup !== 'all' || direction !== 'all' || change !== 'all' || minimumScore > 0 || dedupMode !== 'off';
+      const matched = [];
+      const bestBySymbol = new Map();
+      const selectedDedupCards = new Set();
+      const visibleSymbols = new Set();
+      for (const node of records) {{
+        const nodeTimeframe = node.dataset.timeframe || '';
+        const nodeMarket = node.dataset.market || '';
+        const nodeStatus = node.dataset.status || '';
+        const nodeExness = node.dataset.exness || '';
+        const nodeTechnique = node.dataset.technique || '';
+        const nodeSetup = node.dataset.setup || '';
+        const nodeDirection = node.dataset.direction || '';
+        const nodeEmaSide = node.dataset.emaSide || '';
+        const nodeChange = node.dataset.change || '';
+        const nodeScore = Number(node.dataset.score || '0');
+        const matchesTimeframe = timeframe === 'all' || nodeStatus === 'coverage' || nodeTimeframe === timeframe;
+        const matchesMarket = market === 'all' || nodeMarket === market;
+        const sectorKey = node.dataset.sector ? `sector|${{nodeMarket}}|${{node.dataset.sector}}` : '';
+        const matchesSector = sector === 'all' || sector === sectorKey || sectorsByQuadrant.get(sector)?.has(sectorKey);
+        const matchesBroker = broker === 'all' || nodeStatus === 'coverage' || (broker === 'exness' && nodeExness === 'true') || (broker === 'not-exness' && nodeExness !== 'true');
+        const matchesStatus = status === 'all' || nodeStatus === status;
+        const matchesTechnique = technique === 'all' || nodeStatus === 'coverage' || nodeTechnique === technique;
+        const matchesSetup = setup === 'all' || nodeStatus === 'coverage' || nodeSetup === setup;
+        const directionBlocked = direction !== 'all' && nodeDirection && nodeDirection !== direction;
+        const matchesDirection = nodeStatus === 'coverage' || !directionBlocked;
+        const matchesEmaSide = direction === 'all' || nodeStatus === 'coverage' || (direction === 'long' && nodeEmaSide === 'above') || (direction === 'short' && nodeEmaSide === 'below');
+        const matchesChange = change === 'all' || nodeStatus === 'coverage' || nodeChange === change;
+        const matchesScore = nodeStatus === 'coverage' || nodeScore >= minimumScore;
+        const matchesText = !text || node.searchText.includes(text);
+        const visible = matchesTimeframe && matchesMarket && matchesSector && matchesBroker && matchesStatus && matchesTechnique && matchesSetup && matchesDirection && matchesEmaSide && matchesChange && matchesScore && matchesText;
+        if (!visible) {{
+          continue;
+        }}
+        matched.push(node);
+        if (dedupMode === 'symbol' && node.isCard) {{
+          const symbolKey = (node.dataset.symbol || '').trim();
+          if (symbolKey && isBetterDedupCard(node, bestBySymbol.get(symbolKey))) {{
+            bestBySymbol.set(symbolKey, node);
+          }}
+        }}
+      }}
+      for (const bestNode of bestBySymbol.values()) {{
+        selectedDedupCards.add(bestNode);
+      }}
+      const visible = matched.filter(node => dedupMode !== 'symbol' || !node.isCard || selectedDedupCards.has(node));
+      let visibleResults = 0;
+      const sectionCounts = new Map();
+      for (const node of visible) {{
+        if (node.isCard) {{
+          visibleResults += 1;
+          sectionCounts.set(node.dataset.status, (sectionCounts.get(node.dataset.status) || 0) + 1);
+          const symbol = (node.dataset.symbol || '').trim();
+          if (symbol) {{
+            visibleSymbols.add(`${{node.dataset.market || ''}}|${{symbol}}`);
+          }}
+        }}
+      }}
+      return {{visible, visibleResults, sectionCounts, shownStockCount: visibleSymbols.size, filtersActive}};
+    }}
+
     function applyFilters() {{
+      clearTimeout(searchTimer);
       const text = search.value.trim().toLowerCase();
       const timeframe = timeframeFilter.value;
       const market = marketFilter.value;
@@ -1923,82 +2220,213 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       const change = changeFilter.value;
       const minimumScore = Number(scoreFilter.value || '0');
       const dedupMode = dedupFilter.value;
-      const filtersActive = Boolean(text) || timeframe !== 'all' || market !== 'all' || sector !== 'all' || broker !== 'all' || status !== 'all' || technique !== 'all' || setup !== 'all' || direction !== 'all' || change !== 'all' || minimumScore > 0 || dedupMode !== 'off';
-      let visibleResults = 0;
-      const baseVisibility = new Map();
-      const bestBySymbol = new Map();
-      const selectedDedupCards = new Set();
-      const visibleSymbols = new Set();
-      for (const node of filterable) {{
-        const nodeTimeframe = node.dataset.timeframe || '';
-        const nodeMarket = node.dataset.market || '';
-        const nodeStatus = node.dataset.status || '';
-        const nodeExness = node.dataset.exness || '';
-        const nodeTechnique = node.dataset.technique || '';
-        const nodeSetup = node.dataset.setup || '';
-        const nodeDirection = node.dataset.direction || '';
-        const nodeEmaSide = node.dataset.emaSide || '';
-        const nodeChange = node.dataset.change || '';
-        const nodeScore = Number(node.dataset.score || '0');
-        const haystack = (node.dataset.symbols || node.textContent || '').toLowerCase();
-        const matchesTimeframe = timeframe === 'all' || nodeStatus === 'coverage' || nodeTimeframe === timeframe;
-        const matchesMarket = market === 'all' || nodeMarket === market;
-        const sectorKey = node.dataset.sector ? `sector|${{nodeMarket}}|${{node.dataset.sector}}` : '';
-        const matchesSector = sector === 'all' || sector === sectorKey || sectorsByQuadrant.get(sector)?.has(sectorKey);
-        const matchesBroker = broker === 'all' || nodeStatus === 'coverage' || (broker === 'exness' && nodeExness === 'true') || (broker === 'not-exness' && nodeExness !== 'true');
-        const matchesStatus = status === 'all' || nodeStatus === status;
-        const matchesTechnique = technique === 'all' || nodeStatus === 'coverage' || nodeTechnique === technique;
-        const matchesSetup = setup === 'all' || nodeStatus === 'coverage' || nodeSetup === setup;
-        const directionBlocked = direction !== 'all' && nodeDirection && nodeDirection !== direction;
-        const matchesDirection = nodeStatus === 'coverage' || !directionBlocked;
-        const matchesEmaSide = direction === 'all' || nodeStatus === 'coverage' || (direction === 'long' && nodeEmaSide === 'above') || (direction === 'short' && nodeEmaSide === 'below');
-        const matchesChange = change === 'all' || nodeStatus === 'coverage' || nodeChange === change;
-        const matchesScore = nodeStatus === 'coverage' || nodeScore >= minimumScore;
-        const matchesText = !text || haystack.includes(text);
-        const visible = matchesTimeframe && matchesMarket && matchesSector && matchesBroker && matchesStatus && matchesTechnique && matchesSetup && matchesDirection && matchesEmaSide && matchesChange && matchesScore && matchesText;
-        if (dedupMode !== 'symbol') {{
-          node.style.display = visible ? '' : 'none';
-          if (visible && node.classList.contains('result-card')) {{
-            visibleResults += 1;
-            const sym = (node.dataset.symbol || '').trim();
-            if (sym) {{
-              visibleSymbols.add(`${{nodeMarket}}|${{sym}}`);
-            }}
-          }}
-          continue;
-        }}
-        baseVisibility.set(node, visible);
-        if (visible && node.classList.contains('result-card')) {{
-          const symbolKey = (node.dataset.symbol || '').trim();
-          if (symbolKey && isBetterDedupCard(node, bestBySymbol.get(symbolKey))) {{
-            bestBySymbol.set(symbolKey, node);
-          }}
-        }}
+      const {{visible, visibleResults, sectionCounts, shownStockCount, filtersActive}} = matchRecords(
+        filterable, {{text, timeframe, market, sector, broker, status, technique, setup, direction, change, minimumScore, dedupMode}}, sectorsByQuadrant
+      );
+      const visibleRecords = new Set(visible);
+      for (const node of pagination ? coverageRecords : filterable) {{
+        node.element.style.display = visibleRecords.has(node) ? '' : 'none';
       }}
-      if (dedupMode === 'symbol') {{
-        for (const bestNode of bestBySymbol.values()) {{
-          selectedDedupCards.add(bestNode);
-        }}
-        for (const node of filterable) {{
-          let visible = Boolean(baseVisibility.get(node));
-          if (visible && node.classList.contains('result-card')) {{
-            visible = selectedDedupCards.has(node);
-          }}
-          node.style.display = visible ? '' : 'none';
-          if (visible && node.classList.contains('result-card')) {{
-            visibleResults += 1;
-            const sym = (node.dataset.symbol || '').trim();
-            if (sym) {{
-              visibleSymbols.add(`${{node.dataset.market || ''}}|${{sym}}`);
-            }}
-          }}
-        }}
+      if (pagination) {{
+        pagination.render(visible, sectionCounts);
       }}
       if (coverageSection) {{
         coverageSection.style.display = status === 'coverage' || !filtersActive ? '' : 'none';
       }}
       filterCount.textContent = `${{visibleResults}} result card(s) visible`;
-      syncSectorRrg(sector, visibleSymbols.size);
+      syncSectorRrg(sector, shownStockCount);
+    }}
+
+
+    function createPagination(index) {{
+      const cache = new Map();
+      const requests = new Map();
+      const queue = [];
+      let running = 0;
+      let nextWarm = 0;
+      let warming = false;
+      let idleScheduled = false;
+      let version = 0;
+      const atIdle = window.requestIdleCallback?.bind(window) || (callback => setTimeout(callback, 1));
+      const sections = new Map();
+      const sentinelObserver = 'IntersectionObserver' in window
+        ? new IntersectionObserver(entries => {{
+          for (const entry of entries) {{
+            if (entry.isIntersecting) {{
+              const state = sections.get(entry.target.parentElement.dataset.cardSection);
+              if (!state.failed) appendBatch(state);
+            }}
+          }}
+        }}, {{rootMargin: '200px 0px'}})
+        : null;
+      for (const section of document.querySelectorAll('[data-card-section]')) {{
+        const key = section.dataset.cardSection;
+        const state = {{
+          list: section.querySelector('[data-card-list]'),
+          sentinel: section.querySelector('[data-card-sentinel]'),
+          button: section.querySelector('button.show-more'),
+          message: section.querySelector('[data-card-message]'),
+          count: document.querySelector(`[data-card-count="${{key}}"]`),
+          rendered: filterable.filter(record => record.section === key && record.element),
+          matches: [], pending: false, failed: false, version
+        }};
+        state.button.addEventListener('click', () => appendBatch(state));
+        sections.set(key, state);
+      }}
+
+      function pump() {{
+        while (running < 2 && queue.length) {{
+          const job = queue.shift();
+          running += 1;
+          fetch(index.fragments[job.id], {{priority: job.priority}})
+            .then(response => {{
+              if (!response.ok) throw new Error('Card request failed');
+              return response.json();
+            }})
+            .then(cards => {{
+              cache.set(job.id, cards);
+              job.resolve();
+            }}, job.reject)
+            .finally(() => {{
+              running -= 1;
+              requests.delete(job.id);
+              pump();
+              scheduleWarm();
+            }});
+        }}
+      }}
+
+      function requestFragment(id, priority) {{
+        let job = requests.get(id);
+        if (!job) {{
+          job = {{id, priority}};
+          job.promise = new Promise((resolve, reject) => Object.assign(job, {{resolve, reject}}));
+          requests.set(id, job);
+          queue.push(job);
+        }}
+        if (priority === 'high' && queue.includes(job)) {{
+          queue.splice(queue.indexOf(job), 1);
+          job.priority = 'high';
+          queue.unshift(job);
+        }}
+        pump();
+        return job.promise;
+      }}
+
+      function scheduleWarm() {{
+        if (!warming || idleScheduled || running >= 2 || nextWarm >= index.fragments.length) return;
+        idleScheduled = true;
+        atIdle(() => {{
+          idleScheduled = false;
+          while (running < 2 && nextWarm < index.fragments.length) {{
+            const id = nextWarm++;
+            if (!cache.has(id) && !requests.has(id)) {{
+              requestFragment(id, 'low').catch(() => {{}});
+            }}
+          }}
+        }});
+      }}
+
+      function startWarm() {{
+        warming = true;
+        scheduleWarm();
+      }}
+      const firstChart = document.querySelector('[data-card-list] img[fetchpriority="high"]');
+      if (!firstChart || (firstChart.complete && firstChart.naturalWidth)) {{
+        startWarm();
+      }} else {{
+        firstChart.addEventListener('load', startWarm, {{once: true}});
+      }}
+
+      function updateButton(state) {{
+        const more = state.rendered.length < state.matches.length;
+        state.button.hidden = !more;
+        state.button.textContent = state.failed ? 'Retry loading cards' : 'Show more';
+        state.button.setAttribute('aria-disabled', String(state.pending));
+        sentinelObserver?.unobserve(state.sentinel);
+        if (more && !state.pending && !state.failed) sentinelObserver?.observe(state.sentinel);
+      }}
+
+      async function appendBatch(state, limit = state.failed ? state.target : state.rendered.length + {PAGE_CARD_COUNT}) {{
+        if (state.pending || state.version !== version || state.rendered.length >= state.matches.length) return;
+        const batchVersion = version;
+        const batch = state.matches.slice(state.rendered.length, limit);
+        const focusedButton = document.activeElement === state.button;
+        let firstAdded = null;
+        state.pending = true;
+        state.target = limit;
+        state.failed = false;
+        state.message.textContent = '';
+        updateButton(state);
+        try {{
+          for (const record of batch) {{
+            let card = record.element;
+            if (!card) {{
+              if (!cache.has(record.fragment)) {{
+                state.message.textContent = 'Loading cards…';
+                await requestFragment(record.fragment, 'high');
+                if (batchVersion !== version) return;
+                state.message.textContent = '';
+              }}
+              const template = document.createElement('template');
+              template.innerHTML = cache.get(record.fragment)[record.offset];
+              card = template.content.firstElementChild;
+            }}
+            state.list.append(card);
+            state.rendered.push(record);
+            observeDeferredImages(card);
+            firstAdded ||= card;
+          }}
+        }} catch (error) {{
+          if (batchVersion === version) {{
+            state.failed = true;
+            state.message.textContent = 'Could not load cards. Please retry.';
+          }}
+        }} finally {{
+          if (batchVersion === version) {{
+            state.pending = false;
+            if (focusedButton && document.activeElement === state.button && firstAdded &&
+                state.rendered.length === state.matches.length) {{
+              firstAdded.tabIndex = -1;
+              firstAdded.focus({{preventScroll: true}});
+            }}
+            updateButton(state);
+          }}
+        }}
+      }}
+
+      return {{
+        invalidate() {{ version += 1; }},
+        render(visible, counts) {{
+          version += 1;
+          for (const state of sections.values()) state.matches = [];
+          for (const record of visible) {{
+            if (record.isCard) sections.get(record.section).matches.push(record);
+          }}
+          for (const [key, state] of sections) {{
+            const count = counts.get(key) || 0;
+            state.count.textContent = ` (${{count}})`;
+            let keep = 0;
+            while (keep < {PAGE_CARD_COUNT} && state.rendered[keep] && state.rendered[keep] === state.matches[keep]) {{
+              keep += 1;
+            }}
+            while (state.rendered.length > keep) {{
+              const card = state.list.lastElementChild;
+              if (imageObserver) {{
+                for (const image of card.querySelectorAll('img[data-src]')) imageObserver.unobserve(image);
+              }}
+              card.remove();
+              state.rendered.pop();
+            }}
+            state.version = version;
+            state.pending = false;
+            state.failed = false;
+            state.message.textContent = '';
+            updateButton(state);
+            if (keep < {PAGE_CARD_COUNT}) appendBatch(state, {PAGE_CARD_COUNT});
+          }}
+        }}
+      }};
     }}
 
     function createQuadrantBadge(quadrant) {{
@@ -2254,7 +2682,14 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       }}
     }});
 
-    search.addEventListener('input', applyFilters);
+    const coverageRecords = cardPage ? filterable.filter(record => !record.isCard) : [];
+    const pagination = cardPage ? createPagination(cardPage) : null;
+    let searchTimer;
+    search.addEventListener('input', () => {{
+      pagination?.invalidate();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(applyFilters, 80);
+    }});
     timeframeFilter.addEventListener('change', applyFilters);
     marketFilter.addEventListener('change', () => {{
       if (sectorFilter) {{
@@ -2263,21 +2698,24 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
       applyFilters();
     }});
     sectorFilter?.addEventListener('change', applyFilters);
+    document.addEventListener('click', (event) => {{
+      const badge = event.target.closest?.('.sector-badge[data-sector-action]');
+      if (!badge || !sectorFilter) {{
+        return;
+      }}
+      event.preventDefault();
+      const action = badge.dataset.sectorAction;
+      marketFilter.value = action.split('|')[1];
+      sectorFilter.value = action;
+      applyFilters();
+      sectorStatusCard?.scrollIntoView({{block: 'center', behavior: 'smooth'}});
+    }});
     for (const control of sectorActions) {{
       const selectSector = (event) => {{
         if (!sectorFilter) {{
           return;
         }}
         const action = control.dataset.sectorAction || 'all';
-        if (control.classList.contains('sector-badge')) {{
-          event.preventDefault();
-          event.stopPropagation();
-          marketFilter.value = action.split('|')[1];
-          sectorFilter.value = action;
-          applyFilters();
-          sectorStatusCard?.scrollIntoView({{block: 'center', behavior: 'smooth'}});
-          return;
-        }}
         sectorFilter.value = sectorFilter.value === action ? 'all' : action;
         if (control.classList.contains('sector-series')) {{
           showSectorTooltip(control);
@@ -2307,8 +2745,12 @@ def write_html_payload(payload: dict, output_path: str | Path) -> Path:
 </body>
 </html>
 """
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(html)
+    if pages:
+        offline = html.replace(file_redirect, "").replace(page_index, "").replace(paged_note, "")
+        for paged_markup, inline_markup in pages.replacements.items():
+            offline = offline.replace(paged_markup, inline_markup, 1)
+        offline_path.write_text(offline, encoding="utf-8")
+    output_file.write_text(html, encoding="utf-8")
     return output_file
 
 
@@ -4793,12 +5235,13 @@ def _chart_sources(path: str, report_dir: Path) -> tuple[str, str]:
     full_src = escape(_relative_path(path, report_dir))
     preview_path = _preview_path(path)
     if preview_path is not None and preview_path.exists():
-        return full_src, escape(_relative_path(str(preview_path), report_dir))
+        preview_src = escape(_relative_path(str(preview_path), report_dir))
+        return (full_src if Path(path).is_file() else preview_src), preview_src
     return full_src, full_src
 
 
 def _preview_path(path: str) -> Path | None:
-    if not path:
+    if not path or Path(path).parent.name == "preview":
         return None
     path_obj = Path(path)
     return path_obj.parent / "preview" / path_obj.name
