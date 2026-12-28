@@ -664,6 +664,81 @@ def test_scan_market_records_download_errors(tmp_path: Path, monkeypatch) -> Non
     assert payload["rejected"][0]["evidence"]["failures"] == ["no data"]
 
 
+@pytest.fixture
+def two_index_symbols(monkeypatch):
+    universe = [
+        UniverseSymbol("STOXX50", "Index CFD", "EXNESS:STOXX50", "^STOXX50E"),
+        UniverseSymbol("US500", "Index CFD", "EXNESS:US500", "^GSPC"),
+    ]
+    downloaded = {item.yahoo_symbol: make_flat_series() for item in universe}
+    monkeypatch.setattr(scanner, "get_universe", lambda _name: universe)
+    monkeypatch.setattr(scanner, "load_yahoo_ohlcv_many", lambda *_args, **_kwargs: downloaded)
+    monkeypatch.setattr(scanner, "_attach_rrg_references_if_available", lambda *_args: None)
+    return universe, downloaded
+
+
+@pytest.mark.parametrize(
+    "scan_fn,timeframe,options",
+    [(scan_all_market, "D1", {}), (scan_market, "H4", {"technique": "nhathoai", "setup": "all"})],
+)
+@pytest.mark.parametrize("failure_stage", ["detect", "candidate_chart", "review_chart"])
+def test_scan_discards_all_rows_for_one_failed_symbol(
+    tmp_path, monkeypatch, capsys, two_index_symbols, scan_fn, timeframe, options, failure_stage,
+):
+    _, downloaded = two_index_symbols
+    failure = ZeroDivisionError("bad trigger")
+
+    def fake_detect(candles, _technique, _config, setup):
+        if failure_stage == "detect" and candles is downloaded["^STOXX50E"] and setup == "sb":
+            raise failure
+        qualified = setup == "dd" or (setup == "sb" and failure_stage == "candidate_chart")
+        return VCPEvidence(
+            qualified=qualified,
+            status="WAITING" if qualified else "rejected",
+            score=88,
+            pivot=candles[-1].close + 1,
+            current_close=candles[-1].close,
+            distance_to_pivot_pct=1,
+            contractions=[],
+            reasons=["Direction: Long"],
+            failures=[],
+        )
+
+    def fake_render(result, _candles, chart_dir, _config):
+        if failure_stage != "detect" and result.symbol.symbol == "STOXX50" and result.setup == "sb":
+            raise failure
+        return chart_dir / f"{result.symbol.symbol}_{result.setup}.jpg"
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    monkeypatch.setattr(scanner, "render_chart", fake_render)
+    payload = json.loads(scan_fn(tmp_path, timeframe=timeframe, **options).read_text())
+
+    assert {row["symbol"] for row in payload["candidates"]} == {"US500"}
+    failed = [row for row in payload["rejected"] if row["symbol"] == "STOXX50"]
+    assert len(failed) == 1
+    assert failed[0]["setup"] == "sb"
+    assert failed[0]["evidence"]["status"] == "data_error"
+    assert failed[0]["evidence"]["failures"] == ["ZeroDivisionError: bad trigger"]
+    assert capsys.readouterr().out.count("Scan error: symbol=STOXX50 setup=sb ZeroDivisionError: bad trigger") == 1
+
+
+def test_scan_reraises_last_error_when_every_symbol_with_data_fails(tmp_path, monkeypatch, two_index_symbols):
+    universe, downloaded = two_index_symbols
+    universe.append(UniverseSymbol("MISSING", "Index CFD", "EXNESS:MISSING", "MISSING"))
+    downloaded["MISSING"] = ValueError("download failed")
+    last_error = RuntimeError("second detector failure")
+
+    def fake_detect(candles, *_args):
+        if candles is downloaded["^STOXX50E"]:
+            raise ZeroDivisionError("first detector failure")
+        raise last_error
+
+    monkeypatch.setattr(scanner, "detect_pattern", fake_detect)
+    with pytest.raises(RuntimeError) as caught:
+        scan_all_market(tmp_path)
+    assert caught.value is last_error
+
+
 def test_scan_market_writes_near_match_chart_and_scanned_coverage(tmp_path: Path, monkeypatch) -> None:
     def fake_loader(symbols: list[str], period: str = "2y", timeframe: str = "D1"):
         return {

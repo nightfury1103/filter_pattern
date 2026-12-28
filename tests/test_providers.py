@@ -6,17 +6,53 @@ from unittest.mock import Mock
 
 import pytest
 import requests
+from pandas import DataFrame, date_range
 
 from filter_pattern.models import Candle
 from filter_pattern.providers import (
+    _candles_from_frame,
     _ccxt_symbol_candidates,
     _ccxt_symbol,
     _exchange_ids,
+    _fetch_ccxt_ohlcv,
     _period_date_range,
     _resample_to_h4,
     _ccxt_worker_count,
     load_vnstock_ohlcv_many,
 )
+
+
+def test_yahoo_frame_drops_nonpositive_and_nonfinite_prices() -> None:
+    dates = date_range("2026-12-23", periods=5)
+    frame = DataFrame(
+        [
+            (6250, 6260, 6240, 6255, 100),
+            (0, 0, 0, 6257.19, 0),
+            (6255, float("nan"), 6240, 6255, 100),
+            (6255, 6260, 6240, float("inf"), 100),
+            (6255, 6270, 6245, 6265, 200),
+        ],
+        index=dates,
+        columns=["Open", "High", "Low", "Close", "Volume"],
+    )
+    assert _candles_from_frame(frame, "^STOXX50E", "D1") == [
+        Candle(datetime(2026, 12, 23), 6250, 6260, 6240, 6255, 100),
+        Candle(datetime(2026, 12, 27), 6255, 6270, 6245, 6265, 200),
+    ]
+    with pytest.raises(ValueError, match="No usable Yahoo Finance D1 candles"):
+        _candles_from_frame(frame.iloc[1:4], "^STOXX50E", "D1")
+
+
+def test_ccxt_drops_nonpositive_and_nonfinite_prices() -> None:
+    exchange = Mock()
+    invalid = [[0, 1, bad, 1, 1, 100] for bad in (0, -1, float("nan"), float("inf"))]
+    exchange.fetch_ohlcv.return_value = invalid + [[0, 10, 12, 9, 11, 100]]
+    assert _fetch_ccxt_ohlcv(exchange, "BTCUSDT", "BTC/USDT", "D1", "1d", 10) == [
+        Candle(datetime(1970, 1, 1), 10, 12, 9, 11, 100),
+    ]
+    exchange.fetch_ohlcv.return_value = invalid
+    with pytest.raises(ValueError, match="No usable CCXT D1 candles"):
+        _fetch_ccxt_ohlcv(exchange, "BTCUSDT", "BTC/USDT", "D1", "1d", 10)
 
 
 def test_resample_to_h4_aggregates_hourly_candles() -> None:

@@ -70,57 +70,20 @@ def scan_all_csv(
     rejected_candles: dict[str, tuple[ScanResult, list]] = {}
     pattern_runs = _all_pattern_runs()
 
+    last_symbol_error = None
     for symbol in config.symbols:
         try:
             candles = load_ohlcv_csv(symbol.csv_path)
         except (FileNotFoundError, ValueError) as exc:
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=config.timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[str(exc)],
-                    ),
-                    technique="all-patterns",
-                    setup="all",
-                ).to_json()
-            )
+            rejected.append(_data_error_row(symbol, config.timeframe, "all-patterns", "all", str(exc)))
             continue
 
-        for technique_name, setup_name in pattern_runs:
-            evidence = detect_pattern(candles, technique_name, config.vcp, setup_name)
-            evidence = _apply_ema_side_guard(evidence, candles, config.vcp, technique_name, setup_name)
-            evidence = _apply_near_trigger_volume_signal(evidence, candles, config.vcp)
-            scan_result = ScanResult(
-                symbol=symbol,
-                timeframe=config.timeframe,
-                evidence=evidence,
-                technique=technique_name,
-                setup=setup_name,
-            )
-            if evidence.qualified:
-                chart_path = render_chart(scan_result, candles, chart_dir, config.vcp)
-                scan_result = ScanResult(
-                    symbol=symbol,
-                    timeframe=config.timeframe,
-                    evidence=evidence,
-                    chart_path=str(chart_path),
-                    technique=technique_name,
-                    setup=setup_name,
-                )
-                candidates.append(_result_json_with_direction(scan_result, candles, vcp_config=config.vcp))
-            else:
-                rejected_item = _result_json_with_direction(scan_result, candles, vcp_config=config.vcp)
-                rejected.append(rejected_item)
-                rejected_candles[_result_key(rejected_item)] = (scan_result, candles)
+        error = _scan_symbol(
+            symbol, config.timeframe, candles, pattern_runs, chart_dir, config.vcp,
+            candidates, rejected, rejected_candles,
+        )
+        if error is not None:
+            last_symbol_error = error
 
     candidates.sort(key=lambda item: item["evidence"]["score"], reverse=True)
     config_json = config_to_json(config)
@@ -134,7 +97,10 @@ def scan_all_csv(
             "patterns": [{"technique": technique, "setup": setup} for technique, setup in pattern_runs],
         }
     )
-    payload = _payload_with_near_match_charts(candidates, rejected, config_json, rejected_candles, chart_dir, config.vcp)
+    payload = _payload_with_near_match_charts(
+        candidates, rejected, config_json, rejected_candles, chart_dir, config.vcp,
+        last_symbol_error=last_symbol_error,
+    )
     _attach_rrg_references_if_available(payload, output_dir, config.timeframe)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
@@ -155,6 +121,7 @@ def _scan_csv(
     active_technique = normalize_technique(technique or config.technique)
     active_setup = normalize_setup(setup or config.setup)
     setup_names = _setups_to_scan(active_technique, active_setup)
+    pattern_runs = [(active_technique, name) for name in setup_names]
 
     output_dir = Path(out_dir)
     chart_dir = output_dir / "charts"
@@ -165,64 +132,29 @@ def _scan_csv(
     rejected: list[dict] = []
     rejected_candles: dict[str, tuple[ScanResult, list]] = {}
 
+    last_symbol_error = None
     for symbol in config.symbols:
         try:
             candles = load_ohlcv_csv(symbol.csv_path)
         except (FileNotFoundError, ValueError) as exc:
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=config.timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[str(exc)],
-                    ),
-                    technique=active_technique,
-                    setup=active_setup,
-                ).to_json()
-            )
+            rejected.append(_data_error_row(symbol, config.timeframe, active_technique, active_setup, str(exc)))
             continue
 
-        for setup_name in setup_names:
-            evidence = detect_pattern(candles, active_technique, config.vcp, setup_name)
-            evidence = _apply_ema_side_guard(evidence, candles, config.vcp, active_technique, setup_name)
-            evidence = _apply_near_trigger_volume_signal(evidence, candles, config.vcp)
-            scan_result = ScanResult(
-                symbol=symbol,
-                timeframe=config.timeframe,
-                evidence=evidence,
-                technique=active_technique,
-                setup=setup_name,
-            )
-
-            if evidence.qualified:
-                chart_path = render_chart(scan_result, candles, chart_dir, config.vcp)
-                scan_result = ScanResult(
-                    symbol=symbol,
-                    timeframe=config.timeframe,
-                    evidence=evidence,
-                    chart_path=str(chart_path),
-                    technique=active_technique,
-                    setup=setup_name,
-                )
-                candidates.append(_result_json_with_direction(scan_result, candles, vcp_config=config.vcp))
-            else:
-                rejected_item = _result_json_with_direction(scan_result, candles, vcp_config=config.vcp)
-                rejected.append(rejected_item)
-                rejected_candles[_result_key(rejected_item)] = (scan_result, candles)
+        error = _scan_symbol(
+            symbol, config.timeframe, candles, pattern_runs, chart_dir, config.vcp,
+            candidates, rejected, rejected_candles,
+        )
+        if error is not None:
+            last_symbol_error = error
 
     candidates.sort(key=lambda item: item["evidence"]["score"], reverse=True)
     config_json = config_to_json(config)
     config_json["technique"] = active_technique
     config_json["setup"] = active_setup
-    payload = _payload_with_near_match_charts(candidates, rejected, config_json, rejected_candles, chart_dir, config.vcp)
+    payload = _payload_with_near_match_charts(
+        candidates, rejected, config_json, rejected_candles, chart_dir, config.vcp,
+        last_symbol_error=last_symbol_error,
+    )
     _attach_rrg_references_if_available(payload, output_dir, config.timeframe)
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
@@ -254,6 +186,7 @@ def scan_market(
     active_technique = normalize_technique(technique or config_technique)
     active_setup = normalize_setup(setup or config_setup)
     setup_names = _setups_to_scan(active_technique, active_setup)
+    pattern_runs = [(active_technique, name) for name in setup_names]
     output_dir = Path(out_dir)
     chart_dir = output_dir / "charts"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -272,115 +205,23 @@ def scan_market(
     downloaded = _download_market_data(universe, period, active_timeframe, data_provider)
     direction_contexts = _direction_contexts_for_universe(universe, downloaded)
 
+    last_symbol_error = None
     for index, item in enumerate(universe, start=1):
         _print_scan_progress(index, len(universe), item, "scan-market")
         data = downloaded.get(item.yahoo_symbol)
         symbol = _symbol_from_universe(item, data_provider, data)
-        if isinstance(data, Exception):
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[str(data)],
-                    ),
-                    technique=active_technique,
-                    setup=active_setup,
-                ).to_json()
-            )
-            continue
-        if data is None or (item.market == "US stock" and not data):
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[f"No data returned for {item.yahoo_symbol}"],
-                    ),
-                    technique=active_technique,
-                    setup=active_setup,
-                ).to_json()
-            )
+        if isinstance(data, Exception) or not data:
+            failure = str(data) if isinstance(data, Exception) else f"No data returned for {item.yahoo_symbol}"
+            rejected.append(_data_error_row(symbol, active_timeframe, active_technique, active_setup, failure))
             continue
 
-        try:
-            candles = data
-        except ValueError as exc:
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[str(exc)],
-                    ),
-                    technique=active_technique,
-                    setup=active_setup,
-                ).to_json()
-            )
-            continue
-
-        for setup_name in setup_names:
-            evidence = detect_pattern(candles, active_technique, vcp_config, setup_name)
-            evidence = _apply_ema_side_guard(evidence, candles, vcp_config, active_technique, setup_name)
-            evidence = _apply_near_trigger_volume_signal(evidence, candles, vcp_config)
-            scan_result = ScanResult(
-                symbol=symbol,
-                timeframe=active_timeframe,
-                evidence=evidence,
-                technique=active_technique,
-                setup=setup_name,
-            )
-            if evidence.qualified:
-                chart_path = render_chart(scan_result, candles, chart_dir, vcp_config)
-                scan_result = ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=evidence,
-                    chart_path=str(chart_path),
-                    technique=active_technique,
-                    setup=setup_name,
-                )
-                candidates.append(
-                    _result_json_with_direction(
-                        scan_result,
-                        candles,
-                        direction_contexts.get(symbol.symbol),
-                        vcp_config=vcp_config,
-                    )
-                )
-            else:
-                rejected_item = _result_json_with_direction(
-                    scan_result,
-                    candles,
-                    direction_contexts.get(symbol.symbol),
-                    vcp_config=vcp_config,
-                )
-                rejected.append(rejected_item)
-                rejected_candles[_result_key(rejected_item)] = (scan_result, candles)
+        error = _scan_symbol(
+            symbol, active_timeframe, data, pattern_runs, chart_dir, vcp_config,
+            candidates, rejected, rejected_candles,
+            direction_contexts.get(symbol.symbol),
+        )
+        if error is not None:
+            last_symbol_error = error
 
     candidates.sort(key=lambda item: item["evidence"]["score"], reverse=True)
     payload = _payload_with_near_match_charts(
@@ -408,6 +249,7 @@ def scan_market(
         vcp_config,
         near_match_chart_limit,
         chart_workers=chart_workers,
+        last_symbol_error=last_symbol_error,
     )
     apply_watchlist_changes(payload, previous_results_path)
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
@@ -464,92 +306,23 @@ def scan_all_market(
     downloaded = _download_market_data(universe, period, active_timeframe, data_provider)
     direction_contexts = _direction_contexts_for_universe(universe, downloaded)
 
+    last_symbol_error = None
     for index, item in enumerate(universe, start=1):
         _print_scan_progress(index, len(universe), item, "scan-all-market")
         data = downloaded.get(item.yahoo_symbol)
         symbol = _symbol_from_universe(item, data_provider, data)
-        if isinstance(data, Exception):
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[str(data)],
-                    ),
-                    technique="all-patterns",
-                    setup="all",
-                ).to_json()
-            )
-            continue
-        if data is None or (item.market == "US stock" and not data):
-            rejected.append(
-                ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=VCPEvidence(
-                        qualified=False,
-                        status="data_error",
-                        score=0.0,
-                        pivot=None,
-                        current_close=None,
-                        distance_to_pivot_pct=None,
-                        contractions=[],
-                        reasons=[],
-                        failures=[f"No data returned for {item.yahoo_symbol}"],
-                    ),
-                    technique="all-patterns",
-                    setup="all",
-                ).to_json()
-            )
+        if isinstance(data, Exception) or not data:
+            failure = str(data) if isinstance(data, Exception) else f"No data returned for {item.yahoo_symbol}"
+            rejected.append(_data_error_row(symbol, active_timeframe, "all-patterns", "all", failure))
             continue
 
-        candles = data
-        for technique_name, setup_name in pattern_runs:
-            evidence = detect_pattern(candles, technique_name, vcp_config, setup_name)
-            evidence = _apply_ema_side_guard(evidence, candles, vcp_config, technique_name, setup_name)
-            evidence = _apply_near_trigger_volume_signal(evidence, candles, vcp_config)
-            scan_result = ScanResult(
-                symbol=symbol,
-                timeframe=active_timeframe,
-                evidence=evidence,
-                technique=technique_name,
-                setup=setup_name,
-            )
-            if evidence.qualified:
-                chart_path = render_chart(scan_result, candles, chart_dir, vcp_config)
-                scan_result = ScanResult(
-                    symbol=symbol,
-                    timeframe=active_timeframe,
-                    evidence=evidence,
-                    chart_path=str(chart_path),
-                    technique=technique_name,
-                    setup=setup_name,
-                )
-                candidates.append(
-                    _result_json_with_direction(
-                        scan_result,
-                        candles,
-                        direction_contexts.get(symbol.symbol),
-                        vcp_config=vcp_config,
-                    )
-                )
-            else:
-                rejected_item = _result_json_with_direction(
-                    scan_result,
-                    candles,
-                    direction_contexts.get(symbol.symbol),
-                    vcp_config=vcp_config,
-                )
-                rejected.append(rejected_item)
-                rejected_candles[_result_key(rejected_item)] = (scan_result, candles)
+        error = _scan_symbol(
+            symbol, active_timeframe, data, pattern_runs, chart_dir, vcp_config,
+            candidates, rejected, rejected_candles,
+            direction_contexts.get(symbol.symbol),
+        )
+        if error is not None:
+            last_symbol_error = error
 
     candidates.sort(key=lambda item: item["evidence"]["score"], reverse=True)
     payload = _payload_with_near_match_charts(
@@ -579,6 +352,7 @@ def scan_all_market(
         vcp_config,
         near_match_chart_limit,
         chart_workers=chart_workers,
+        last_symbol_error=last_symbol_error,
     )
     apply_watchlist_changes(payload, previous_results_path)
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
@@ -1142,6 +916,73 @@ def _clear_old_charts(chart_dir: Path) -> None:
             chart_path.unlink()
 
 
+def _data_error_row(symbol: SymbolSpec, timeframe: str, technique: str, setup: str, failure: str) -> dict:
+    return ScanResult(
+        symbol=symbol,
+        timeframe=timeframe,
+        evidence=VCPEvidence(
+            qualified=False,
+            status="data_error",
+            score=0.0,
+            pivot=None,
+            current_close=None,
+            distance_to_pivot_pct=None,
+            contractions=[],
+            reasons=[],
+            failures=[failure],
+        ),
+        technique=technique,
+        setup=setup,
+    ).to_json()
+
+
+def _symbol_error_row(symbol: SymbolSpec, timeframe: str, technique: str, setup: str, exc: Exception) -> dict:
+    message = " ".join(str(exc).splitlines())
+    failure = f"{type(exc).__name__}: {message}"
+    print(f"Scan error: symbol={symbol.symbol} setup={setup} {failure}", flush=True)
+    return _data_error_row(symbol, timeframe, technique, setup, failure)
+
+
+def _scan_symbol(
+    symbol: SymbolSpec,
+    timeframe: str,
+    candles: list[Candle],
+    pattern_runs: list[tuple[str, str]],
+    chart_dir: Path,
+    vcp_config: VCPConfig,
+    candidates: list[dict],
+    rejected: list[dict],
+    rejected_candles: dict[str, tuple[ScanResult, list]],
+    direction_context: DirectionMarketContext | None = None,
+) -> Exception | None:
+    symbol_candidates = []
+    symbol_rejected = []
+    symbol_rejected_candles = {}
+    for technique, setup in pattern_runs:
+        try:
+            evidence = detect_pattern(candles, technique, vcp_config, setup)
+            evidence = _apply_ema_side_guard(evidence, candles, vcp_config, technique, setup)
+            evidence = _apply_near_trigger_volume_signal(evidence, candles, vcp_config)
+            result = ScanResult(symbol=symbol, timeframe=timeframe, evidence=evidence, technique=technique, setup=setup)
+            if evidence.qualified:
+                chart_path = render_chart(result, candles, chart_dir, vcp_config)
+                result = replace(result, chart_path=str(chart_path))
+            row = _result_json_with_direction(result, candles, direction_context, vcp_config=vcp_config)
+            if evidence.qualified:
+                symbol_candidates.append(row)
+            else:
+                symbol_rejected.append(row)
+                symbol_rejected_candles[_result_key(row)] = (result, candles)
+        except Exception as exc:
+            rejected.append(_symbol_error_row(symbol, timeframe, technique, setup, exc))
+            return exc
+
+    candidates.extend(symbol_candidates)
+    rejected.extend(symbol_rejected)
+    rejected_candles.update(symbol_rejected_candles)
+    return None
+
+
 def _payload_with_near_match_charts(
     candidates: list[dict],
     rejected: list[dict],
@@ -1152,6 +993,7 @@ def _payload_with_near_match_charts(
     near_match_chart_limit: int = NEAR_MATCH_CHART_LIMIT,
     review_setup_chart_limit: int = REVIEW_SETUP_CHART_LIMIT,
     chart_workers: int = 1,
+    last_symbol_error: Exception | None = None,
 ) -> dict:
     payload = result_payload(candidates, rejected, config)
     chart_rows = (
@@ -1170,8 +1012,34 @@ def _payload_with_near_match_charts(
             continue
         scan_result, candles = stored
         render_tasks.append((key, scan_result, candles))
-    for key, chart_path in _render_review_charts(render_tasks, chart_dir, vcp_config, chart_workers).items():
-        _attach_chart_path(payload, rejected, key, chart_path)
+    rendered = _render_review_charts(render_tasks, chart_dir, vcp_config, chart_workers)
+    failed_symbols = {}
+    for key, result in rendered.items():
+        if isinstance(result, Exception):
+            last_symbol_error = result
+            scan_result, _ = rejected_candles[key]
+            symbol = scan_result.symbol
+            identity = (symbol.market, symbol.symbol, symbol.tradingview_symbol)
+            if identity not in failed_symbols:
+                failed_symbols[identity] = _symbol_error_row(
+                    symbol, scan_result.timeframe, scan_result.technique, scan_result.setup, result,
+                )
+    if failed_symbols:
+        def survived(row: dict) -> bool:
+            return (row["market"], row["symbol"], row["tradingview_symbol"]) not in failed_symbols
+
+        candidates = [row for row in candidates if survived(row)]
+        rejected = [row for row in rejected if survived(row)] + list(failed_symbols.values())
+        payload = result_payload(candidates, rejected, config)
+
+    if last_symbol_error is not None and not candidates and not any(
+        row["evidence"]["status"] != "data_error" for row in rejected
+    ):
+        raise last_symbol_error
+
+    for key, chart_path in rendered.items():
+        if isinstance(chart_path, str):
+            _attach_chart_path(payload, rejected, key, chart_path)
     refresh_trigger_warnings(payload)
     return payload
 
@@ -1181,32 +1049,24 @@ def _render_review_charts(
     chart_dir: Path,
     vcp_config: VCPConfig,
     chart_workers: int = 1,
-) -> dict[str, str]:
+) -> dict[str, str | Exception]:
     if not render_tasks:
         return {}
     workers = max(1, int(chart_workers or 1))
-    if workers == 1 or len(render_tasks) == 1:
-        return {
-            key: str(render_chart(scan_result, candles, chart_dir, vcp_config))
-            for key, scan_result, candles in render_tasks
-        }
-
-    rendered: dict[str, str] = {}
-    try:
-        with ProcessPoolExecutor(max_workers=min(workers, len(render_tasks))) as executor:
-            futures = {
-                executor.submit(_render_review_chart_worker, key, scan_result, candles, chart_dir, vcp_config): key
-                for key, scan_result, candles in render_tasks
-            }
-            for future in as_completed(futures):
-                key, chart_path = future.result()
-                rendered[key] = chart_path
-    except (NotImplementedError, OSError):
-        return {
-            key: str(render_chart(scan_result, candles, chart_dir, vcp_config))
-            for key, scan_result, candles in render_tasks
-        }
-    return rendered
+    if workers > 1 and len(render_tasks) > 1:
+        try:
+            with ProcessPoolExecutor(max_workers=min(workers, len(render_tasks))) as executor:
+                futures = [
+                    executor.submit(_render_review_chart_worker, key, scan_result, candles, chart_dir, vcp_config)
+                    for key, scan_result, candles in render_tasks
+                ]
+                return dict(future.result() for future in as_completed(futures))
+        except (NotImplementedError, OSError):
+            pass
+    return dict(
+        _render_review_chart_worker(key, scan_result, candles, chart_dir, vcp_config)
+        for key, scan_result, candles in render_tasks
+    )
 
 
 def _render_review_chart_worker(
@@ -1215,8 +1075,11 @@ def _render_review_chart_worker(
     candles: list,
     chart_dir: Path,
     vcp_config: VCPConfig,
-) -> tuple[str, str]:
-    return key, str(render_chart(scan_result, candles, chart_dir, vcp_config))
+) -> tuple[str, str | Exception]:
+    try:
+        return key, str(render_chart(scan_result, candles, chart_dir, vcp_config))
+    except Exception as exc:
+        return key, exc
 
 
 def _attach_chart_path(payload: dict, rejected: list[dict], key: str, chart_path: str) -> None:

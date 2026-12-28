@@ -165,7 +165,10 @@ def _fetch_ccxt_ohlcv(exchange, raw_symbol: str, ccxt_symbol: str, active_timefr
     rows = exchange.fetch_ohlcv(ccxt_symbol, timeframe=ccxt_timeframe, limit=limit)
     if not rows:
         raise ValueError(f"No CCXT {active_timeframe} data returned for {raw_symbol}")
-    return [_ccxt_candle(row) for row in rows]
+    candles = [candle for row in rows if (candle := _ccxt_candle(row)) is not None]
+    if not candles:
+        raise ValueError(f"No usable CCXT {active_timeframe} candles for {raw_symbol}")
+    return candles
 
 
 def load_vnstock_ohlcv_many(
@@ -262,7 +265,7 @@ def _candles_from_chart_payload(payload, timeframe: str, price_divisor: float) -
     for timestamp, *values in zip(*(payload[key] for key in fields)):
         try:
             o, h, l, c = (float(value) / price_divisor for value in values[:4])
-            if any(not isfinite(value) or value <= 0 for value in (o, h, l, c)):
+            if not _valid_prices(o, h, l, c):
                 continue
             dt = datetime.fromtimestamp(float(timestamp), tz=_VIETNAM_TIMEZONE).replace(tzinfo=None)
         except (TypeError, ValueError, OverflowError, OSError):
@@ -293,7 +296,7 @@ def _candles_from_frame(frame, symbol: str, timeframe: str) -> list[Candle]:
         low = _row_value(row, "Low")
         close = _row_value(row, "Close")
         volume = _row_value(row, "Volume", default=0.0)
-        if any(_is_nan(value) for value in (open_value, high, low, close)):
+        if not _valid_prices(open_value, high, low, close):
             continue
         dt = timestamp.to_pydatetime() if hasattr(timestamp, "to_pydatetime") else datetime.fromisoformat(str(timestamp))
         candles.append(
@@ -459,16 +462,23 @@ def _exchange_ids(exchange_id: str) -> list[str]:
     return ids or ["binance"]
 
 
-def _ccxt_candle(row: list[float]) -> Candle:
-    timestamp_ms, open_value, high, low, close, volume = row[:6]
+def _ccxt_candle(row: list[float]) -> Candle | None:
+    timestamp_ms, *prices, volume = row[:6]
+    open_value, high, low, close = map(float, prices)
+    if not _valid_prices(open_value, high, low, close):
+        return None
     return Candle(
         datetime=datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc).replace(tzinfo=None),
-        open=float(open_value),
-        high=float(high),
-        low=float(low),
-        close=float(close),
+        open=open_value,
+        high=high,
+        low=low,
+        close=close,
         volume=float(volume),
     )
+
+
+def _valid_prices(*prices: float) -> bool:
+    return all(isfinite(price) and price > 0 for price in prices)
 
 
 def _row_value(row, name: str, default: float | None = None) -> float:
