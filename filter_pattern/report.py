@@ -566,7 +566,6 @@ class _PagedCards:
         parser.feed(coverage)
         self.records = [[None, -1, offset, *data] for offset, data in enumerate(parser.rows)]
         self.fragments: list[str] = []
-        self.replacements: dict[str, str] = {}
         self.first_chart = True
 
     def render(self, section: str, cards: list[str]) -> str:
@@ -590,20 +589,12 @@ class _PagedCards:
                     self.first_chart = False
                 inline.append(card_html)
         joined = "\n".join(inline)
-        html = (
+        return (
             f'<div data-card-section="{section}"><div data-card-list>{joined}</div>'
             '<div data-card-sentinel>'
             '<button type="button" class="show-more" hidden>Show more</button>'
             '<span data-card-message role="status"></span></div></div>'
         )
-        self.replacements[html] = "\n".join(cards)
-        return html
-
-    def heading_count(self, section: str, count: int) -> str:
-        html = f'<span data-card-count="{section}"> ({count})</span>'
-        self.replacements[html] = ""
-        return html
-
     def write_index(self, report_dir: Path) -> str:
         names = []
         if self.fragments:
@@ -707,7 +698,23 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         section: pages.render(section, cards) if pages else "\n".join(cards)
         for section, cards in card_sections.items()
     }
-    counts = {section: pages.heading_count(section, len(cards)) if pages else "" for section, cards in card_sections.items()}
+    section_labels = {
+        "warning": "Near Break / Trigger Warnings",
+        "qualified": "Candidates",
+        "dropped": "Dropped Since Last Run",
+        "review": "Continue Watching",
+        "near": "Near Matches",
+        "not_configured": "Not Configured",
+    }
+    jump_links = "".join(
+        f'<a href="#cards-{section}">{label} {len(card_sections[section]):,}</a>'
+        for section, label in section_labels.items() if card_sections[section]
+    )
+    section_nav = f'<nav class="section-jumps" aria-label="Card sections">{jump_links}</nav>' if jump_links else ""
+    headings = {}
+    for section, label in section_labels.items():
+        count = f'<span data-card-count="{section}"> ({len(card_sections[section])})</span>' if pages else ""
+        headings[section] = f'<h2 id="cards-{section}" tabindex="-1">{label}{count}</h2>'
     rows = section_html["qualified"]
     setup = payload.get("config", {}).get("setup", "all")
     if not rows:
@@ -718,7 +725,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     near_rows = section_html["near"]
     if near_rows:
         near_rows = f"""
-    <h2>Near Matches{counts["near"]}</h2>
+    {headings["near"]}
     <p class="section-note">These are not qualified entry setups. They passed many checks but failed at least one strict setup rule.</p>
     {near_rows}
 """
@@ -732,28 +739,28 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
                 'Every review remains searchable and filterable, with complete evaluation details in <a href="results.json">results.json</a>.'
             )
         review_rows = f"""
-    <h2>Continue Watching{counts["review"]}</h2>
+    {headings["review"]}
     <p class="section-note">These rejected, failed, late, or already-triggered structures still have recognizable pattern context. Keep them visible for manual lifecycle review because a setup can rebuild and trigger again.{compact_note}</p>
     {review_rows}
 """
     warning_rows = section_html["warning"]
     if warning_rows:
         warning_rows = f"""
-    <h2>Near Break / Trigger Warnings{counts["warning"]}</h2>
+    {headings["warning"]}
     <p class="section-note">Symbols whose current price is close to the trigger/pivot, or whose setup has just triggered. Strict-failed rows remain manual-review only.</p>
     {warning_rows}
 """
     not_configured_rows = section_html["not_configured"]
     if not_configured_rows:
         not_configured_rows = f"""
-    <h2>Not Configured{counts["not_configured"]}</h2>
+    {headings["not_configured"]}
     <p class="section-note">These setup buckets were evaluated as placeholders. They are shown so setup filtering is visible before exact rules are implemented.</p>
     {not_configured_rows}
 """
     dropped_rows = section_html["dropped"]
     if dropped_rows:
         dropped_rows = f"""
-    <h2>Dropped Since Last Run{counts["dropped"]}</h2>
+    {headings["dropped"]}
     <p class="section-note">These were qualified in the previous run but are no longer on the active watchlist.</p>
     {dropped_rows}
 """
@@ -790,19 +797,18 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
     page_index = pages.write_index(output_file.parent) if pages else ""
-    offline_path = output_file.with_name(f"{output_file.stem}.offline.html")
-    offline_href = _compact_json(quote(offline_path.name))
-    file_redirect = (
-        f'<script>if (location.protocol === "file:") location.replace({offline_href});</script>' if pages else ""
+    paged_note = (
+        '<p id="localCardNotice" class="filter-count" hidden>'
+        'More cards require HTTP(S). Use an inline report to view all cards from a local file.</p>'
+        '<noscript>Enable JavaScript to filter and load more report cards.</noscript>'
+        if pages else ""
     )
-    paged_note = '<noscript>Enable JavaScript to filter and load more report cards.</noscript>' if pages else ""
     html = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escape(timeframe)} Pattern Scanner Report</title>
-  {file_redirect}
   <style>
     :root {{
       color-scheme: light dark;
@@ -917,11 +923,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       margin: 0 -24px 18px;
       padding: 14px 24px;
       background: rgba(255,255,255,.86);
-      backdrop-filter: saturate(160%) blur(10px);
       border-bottom: 1px solid var(--line);
-      position: sticky;
-      top: 0;
-      z-index: 30;
     }}
     h1 {{ margin: 0 0 4px; font-size: 18px; font-weight: 750; letter-spacing: -.2px; }}
     .summary {{ color: var(--muted); font-size: 12.5px; }}
@@ -980,13 +982,26 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       grid-template-columns: minmax(280px, 2fr) repeat(4, minmax(132px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
-      position: sticky;
-      top: 64px;
-      z-index: 20;
       background: rgba(245, 247, 250, 0.92);
       padding: 14px 0 14px;
-      backdrop-filter: blur(8px);
       border-bottom: 1px solid var(--line);
+    }}
+    .section-jumps {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 16px;
+      margin: 0 0 14px;
+    }}
+    .section-jumps a {{
+      color: var(--accent);
+      font-weight: 600;
+      padding: 4px 0;
+      text-decoration: underline;
+      overflow-wrap: anywhere;
+    }}
+    .section-jumps a:focus-visible {{
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }}
     input, select {{
       width: 100%;
@@ -1854,7 +1869,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       .page {{ padding: 16px; }}
       header {{ grid-template-columns: minmax(0, 1fr); margin-inline: -16px; }}
       .run-meta {{ justify-content: flex-start; }}
-      .toolbar {{ grid-template-columns: 1fr; position: static; }}
+      .toolbar {{ grid-template-columns: 1fr; }}
       .card-head {{ flex-direction: column; }}
       .score {{ text-align: left; }}
       .overview-score, .market-status-grid, .sector-rrg-grid, .stock-rrg-row {{ grid-template-columns: minmax(0, 1fr); }}
@@ -1941,15 +1956,16 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         <select id="scoreFilter"><option value="0">Score 0+</option><option value="80">Score 80+</option><option value="85">Score 85+</option><option value="90">Score 90+</option><option value="95">Score 95+</option></select>
         <select id="dedupFilter"><option value="off">All pattern matches</option><option value="symbol">One chart per symbol</option></select>
       </div>
+      {section_nav}
+      {paged_note}
       {sector_charts if timeframe != "D1" else ""}
       <div id="filterCount" class="filter-count" aria-live="polite"></div>
       {sector_status_card}
-      {paged_note}
       <div class="layout">
         <section class="main-column">
           {coverage_rows}
           {warning_rows}
-          <h2>Candidates{counts["qualified"]}</h2>
+          {headings["qualified"]}
           {rows}
           {dropped_rows}
           {review_rows}
@@ -1991,8 +2007,11 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     const dedupFilter = document.getElementById('dedupFilter');
     const filterCount = document.getElementById('filterCount');
     const coverageSection = document.getElementById('coverageSection');
+    let coverageOpenedByFilter = false;
     const pageIndex = document.getElementById('cardPageIndex');
-    const cardPage = pageIndex ? JSON.parse(pageIndex.textContent) : null;
+    const localFile = pageIndex && location.protocol === 'file:';
+    if (localFile) document.getElementById('localCardNotice').hidden = false;
+    const cardPage = pageIndex && !localFile ? JSON.parse(pageIndex.textContent) : null;
     const filterable = cardPage
       ? pagedRecords(cardPage)
       : Array.from(document.querySelectorAll('[data-filterable="true"]'), recordFromElement);
@@ -2231,7 +2250,15 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         pagination.render(visible, sectionCounts);
       }}
       if (coverageSection) {{
-        coverageSection.style.display = status === 'coverage' || !filtersActive ? '' : 'none';
+        const coverageMatches = filtersActive && visible.some(record => !record.isCard);
+        coverageSection.style.display = !filtersActive || status === 'coverage' || coverageMatches ? '' : 'none';
+        if (coverageMatches && !coverageSection.open) {{
+          coverageSection.open = true;
+          coverageOpenedByFilter = true;
+        }} else if (!coverageMatches && coverageOpenedByFilter) {{
+          coverageSection.open = false;
+          coverageOpenedByFilter = false;
+        }}
       }}
       filterCount.textContent = `${{visibleResults}} result card(s) visible`;
       syncSectorRrg(sector, shownStockCount);
@@ -2267,32 +2294,34 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
           button: section.querySelector('button.show-more'),
           message: section.querySelector('[data-card-message]'),
           count: document.querySelector(`[data-card-count="${{key}}"]`),
-          rendered: filterable.filter(record => record.section === key && record.element),
-          matches: [], pending: false, failed: false, version
+          rendered: new Map(filterable.filter(record => record.section === key && record.element)
+            .map(record => [record, record.element])),
+          matches: [], offset: 0, pending: false, failed: false, version
         }};
         state.button.addEventListener('click', () => appendBatch(state));
         sections.set(key, state);
       }}
 
       function pump() {{
-        while (running < 2 && queue.length) {{
-          const job = queue.shift();
-          running += 1;
-          fetch(index.fragments[job.id], {{priority: job.priority}})
-            .then(response => {{
-              if (!response.ok) throw new Error('Card request failed');
-              return response.json();
-            }})
-            .then(cards => {{
-              cache.set(job.id, cards);
-              job.resolve();
-            }}, job.reject)
-            .finally(() => {{
-              running -= 1;
-              requests.delete(job.id);
-              pump();
-              scheduleWarm();
-            }});
+        while (running < 6 && queue.length) {{
+          startRequest(queue.shift());
+        }}
+      }}
+
+      async function startRequest(job) {{
+        running += 1;
+        try {{
+          const response = await fetch(index.fragments[job.id], {{priority: job.priority}});
+          if (!response.ok) throw new Error('Card request failed');
+          cache.set(job.id, await response.json());
+          job.resolve();
+        }} catch (error) {{
+          job.reject(error);
+        }} finally {{
+          running -= 1;
+          requests.delete(job.id);
+          pump();
+          scheduleWarm();
         }}
       }}
 
@@ -2302,23 +2331,27 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
           job = {{id, priority}};
           job.promise = new Promise((resolve, reject) => Object.assign(job, {{resolve, reject}}));
           requests.set(id, job);
-          queue.push(job);
-        }}
-        if (priority === 'high' && queue.includes(job)) {{
-          queue.splice(queue.indexOf(job), 1);
+          if (priority === 'high') queue.push(job);
+          else startRequest(job);
+        }} else if (priority === 'high') {{
+          // An in-flight prefetch can serve a matching card without a second request.
           job.priority = 'high';
-          queue.unshift(job);
         }}
         pump();
         return job.promise;
       }}
 
+      function canWarm() {{
+        return warming && running < 2 && nextWarm < index.fragments.length &&
+          !Array.from(requests.values()).some(job => job.priority === 'high');
+      }}
+
       function scheduleWarm() {{
-        if (!warming || idleScheduled || running >= 2 || nextWarm >= index.fragments.length) return;
+        if (idleScheduled || !canWarm()) return;
         idleScheduled = true;
         atIdle(() => {{
           idleScheduled = false;
-          while (running < 2 && nextWarm < index.fragments.length) {{
+          while (canWarm()) {{
             const id = nextWarm++;
             if (!cache.has(id) && !requests.has(id)) {{
               requestFragment(id, 'low').catch(() => {{}});
@@ -2332,14 +2365,15 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         scheduleWarm();
       }}
       const firstChart = document.querySelector('[data-card-list] img[fetchpriority="high"]');
-      if (!firstChart || (firstChart.complete && firstChart.naturalWidth)) {{
+      if (!firstChart || firstChart.complete) {{
         startWarm();
       }} else {{
         firstChart.addEventListener('load', startWarm, {{once: true}});
+        firstChart.addEventListener('error', startWarm, {{once: true}});
       }}
 
       function updateButton(state) {{
-        const more = state.rendered.length < state.matches.length;
+        const more = state.offset < state.matches.length;
         state.button.hidden = !more;
         state.button.textContent = state.failed ? 'Retry loading cards' : 'Show more';
         state.button.setAttribute('aria-disabled', String(state.pending));
@@ -2347,58 +2381,64 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         if (more && !state.pending && !state.failed) sentinelObserver?.observe(state.sentinel);
       }}
 
-      async function appendBatch(state, limit = state.failed ? state.target : state.rendered.length + {PAGE_CARD_COUNT}) {{
-        if (state.pending || state.version !== version || state.rendered.length >= state.matches.length) return;
+      async function appendBatch(state, limit = state.failed ? state.target : state.offset + {PAGE_CARD_COUNT}) {{
+        if (state.pending || state.version !== version || state.offset >= state.matches.length) return;
         const batchVersion = version;
-        const batch = state.matches.slice(state.rendered.length, limit);
+        const batch = state.matches.slice(state.offset, limit);
         const focusedButton = document.activeElement === state.button;
-        let firstAdded = null;
+        const firstMissing = batch.find(record => !state.rendered.has(record));
         state.pending = true;
         state.target = limit;
         state.failed = false;
         state.message.textContent = '';
         updateButton(state);
-        try {{
-          for (const record of batch) {{
-            let card = record.element;
-            if (!card) {{
-              if (!cache.has(record.fragment)) {{
-                state.message.textContent = 'Loading cards…';
-                await requestFragment(record.fragment, 'high');
-                if (batchVersion !== version) return;
-                state.message.textContent = '';
-              }}
-              const template = document.createElement('template');
-              template.innerHTML = cache.get(record.fragment)[record.offset];
-              card = template.content.firstElementChild;
+        const results = await Promise.allSettled(batch.map(async (record, position) => {{
+          if (state.rendered.has(record)) return;
+          let card = record.element;
+          if (!card) {{
+            if (!cache.has(record.fragment)) {{
+              state.message.textContent = 'Loading cards…';
+              await requestFragment(record.fragment, 'high');
+              if (batchVersion !== version) return;
             }}
-            state.list.append(card);
-            state.rendered.push(record);
-            observeDeferredImages(card);
-            firstAdded ||= card;
+            const template = document.createElement('template');
+            template.innerHTML = cache.get(record.fragment)[record.offset];
+            card = template.content.firstElementChild;
           }}
-        }} catch (error) {{
-          if (batchVersion === version) {{
-            state.failed = true;
-            state.message.textContent = 'Could not load cards. Please retry.';
+          // A later fragment can finish first. Insert before the next card already on the page.
+          const next = batch.find((other, index) => index > position && state.rendered.has(other));
+          state.list.insertBefore(card, state.rendered.get(next) || null);
+          state.rendered.set(record, card);
+          observeDeferredImages(card);
+        }}));
+        if (batchVersion !== version) return;
+        state.failed = results.some(result => result.status === 'rejected');
+        state.message.textContent = state.failed ? 'Could not load cards. Please retry.' : '';
+        state.pending = false;
+        if (!state.failed) {{
+          state.offset += batch.length;
+          const firstAdded = state.rendered.get(firstMissing);
+          if (focusedButton && document.activeElement === state.button && firstAdded &&
+              state.offset === state.matches.length) {{
+            firstAdded.tabIndex = -1;
+            firstAdded.focus({{preventScroll: true}});
           }}
-        }} finally {{
-          if (batchVersion === version) {{
-            state.pending = false;
-            if (focusedButton && document.activeElement === state.button && firstAdded &&
-                state.rendered.length === state.matches.length) {{
-              firstAdded.tabIndex = -1;
-              firstAdded.focus({{preventScroll: true}});
-            }}
-            updateButton(state);
-          }}
+        }}
+        updateButton(state);
+      }}
+
+      function invalidate() {{
+        version += 1;
+        for (const job of queue.splice(0)) {{
+          requests.delete(job.id);
+          job.resolve(); // Waiting batches check the version before using the fragment.
         }}
       }}
 
       return {{
-        invalidate() {{ version += 1; }},
+        invalidate,
         render(visible, counts) {{
-          version += 1;
+          invalidate();
           for (const state of sections.values()) state.matches = [];
           for (const record of visible) {{
             if (record.isCard) sections.get(record.section).matches.push(record);
@@ -2407,18 +2447,22 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
             const count = counts.get(key) || 0;
             state.count.textContent = ` (${{count}})`;
             let keep = 0;
-            while (keep < {PAGE_CARD_COUNT} && state.rendered[keep] && state.rendered[keep] === state.matches[keep]) {{
+            while (keep < {PAGE_CARD_COUNT} && state.matches[keep] &&
+                   state.list.children[keep] &&
+                   state.rendered.get(state.matches[keep]) === state.list.children[keep]) {{
               keep += 1;
             }}
-            while (state.rendered.length > keep) {{
-              const card = state.list.lastElementChild;
+            const kept = new Set(state.matches.slice(0, keep));
+            for (const [record, card] of state.rendered) {{
+              if (kept.has(record)) continue;
               if (imageObserver) {{
                 for (const image of card.querySelectorAll('img[data-src]')) imageObserver.unobserve(image);
               }}
               card.remove();
-              state.rendered.pop();
+              state.rendered.delete(record);
             }}
             state.version = version;
+            state.offset = keep;
             state.pending = false;
             state.failed = false;
             state.message.textContent = '';
@@ -2745,12 +2789,9 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
 </body>
 </html>
 """
-    if pages:
-        offline = html.replace(file_redirect, "").replace(page_index, "").replace(paged_note, "")
-        for paged_markup, inline_markup in pages.replacements.items():
-            offline = offline.replace(paged_markup, inline_markup, 1)
-        offline_path.write_text(offline, encoding="utf-8")
     output_file.write_text(html, encoding="utf-8")
+    if pages:
+        output_file.with_name(f"{output_file.stem}.offline.html").unlink(missing_ok=True)
     return output_file
 
 
@@ -5105,7 +5146,7 @@ def _coverage_section(
   {data_error_text}
 </div>"""
         )
-    return f"""<details id="coverageSection" class="coverage" open>
+    return f"""<details id="coverageSection" class="coverage">
   <summary>Scanned Universe ({total} symbols)</summary>
   <div class="coverage-grid">
     {"".join(markets)}

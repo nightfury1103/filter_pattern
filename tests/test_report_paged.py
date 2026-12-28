@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -102,6 +103,15 @@ def test_paged_matching_matches_inline_for_every_filter_option(tmp_path):
     assert set(item["dataset"]["status"] for item in inline.items) == {
         "coverage", "qualified", "near", "warning", "review", "dropped", "not_configured"
     }
+    totals = Counter(item["dataset"]["status"] for item in inline.items if item["isCard"])
+    for html in (inline_html, paged_html):
+        assert '<details id="coverageSection" class="coverage">' in html
+        assert "position: sticky" not in re.search(r"    header \{([^}]+)}", html)[1]
+        assert "position: sticky" not in re.search(r"    \.toolbar \{([^}]+)}", html)[1]
+        nav = re.search(r'<nav class="section-jumps"[^>]*>(.*?)</nav>', html)[1]
+        links = re.findall(r'<a href="#cards-([^"]+)">.+? ([\d,]+)</a>', nav)
+        assert {section: int(total.replace(",", "")) for section, total in links} == totals
+        assert all(f'<h2 id="cards-{section}"' in html for section, _ in links)
     keys = {
         "timeframeFilter": "timeframe", "marketFilter": "market", "sectorFilter": "sector",
         "brokerFilter": "broker", "statusFilter": "status", "techniqueFilter": "technique",
@@ -121,15 +131,15 @@ def test_paged_matching_matches_inline_for_every_filter_option(tmp_path):
         {"text": "aapl", "dedupMode": "symbol"},
         {"sector": next(iter(inline.quadrants)), "status": "review", "setup": "bb"},
     ])
-    functions = ("recordFromElement", "pagedRecords", "dedupRank", "isBetterDedupCard", "matchRecords")
+    functions = ("recordFromElement", "pagedRecords", "dedupRank", "isBetterDedupCard", "matchRecords", "applyFilters")
     script = "\n".join(re.search(rf"    function {name}\(.*?\n    }}", paged_html, re.S).group()
                        for name in functions)
     script += """
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {baseline, initial, index, cases, defaults, quadrants} = JSON.parse(fs.readFileSync(0, 'utf8'));
-const element = row => ({dataset: row.dataset, classList: {contains: () => row.isCard}});
-const coverageSection = {querySelectorAll: () => initial.filter(row => !row.isCard).map(element)};
+const element = row => ({dataset: row.dataset, style: {}, classList: {contains: () => row.isCard}});
+const coverageSection = {open: false, style: {}, querySelectorAll: () => initial.filter(row => !row.isCard).map(element)};
 const sections = new Map();
 for (const row of initial.filter(row => row.isCard)) {
   const key = row.dataset.status;
@@ -166,6 +176,28 @@ assert.equal(paged[one.ids[0]].dataset.market, 'US stock');
 const coverage = summarize(paged, {...defaults, status: 'coverage', timeframe: 'H4', minimumScore: 95});
 assert.equal(coverage.visibleResults, 0);
 assert.equal(coverage.ids.length, 5);
+const search = {value: ''};
+const all = {value: 'all'};
+const timeframeFilter = all, brokerFilter = all, techniqueFilter = all, setupFilter = all;
+const directionFilter = all, changeFilter = all, scoreFilter = {value: '0'}, dedupFilter = {value: 'off'};
+const statusFilter = {value: 'all'}, marketFilter = {value: 'all'}, filterCount = {};
+const stockRrgRows = [], sectorCharts = [], sectorFilter = null;
+const sectorsByQuadrant = sectors, pagination = null, filterable = inline;
+const updateRrgOverview = () => {}, syncSectorRrg = () => {};
+let searchTimer, coverageOpenedByFilter = false;
+applyFilters();
+assert.equal(coverageSection.open, false);
+search.value = 'aapl';
+applyFilters();
+assert.equal(coverageSection.open, true);
+assert.equal(coverageSection.style.display, '');
+assert(inline.filter(row => !row.isCard).some(row => row.element.style.display === 'none'));
+search.value = '';
+applyFilters();
+assert.equal(coverageSection.open, false);
+statusFilter.value = 'coverage';
+applyFilters();
+assert.equal(coverageSection.open, true);
 """
     node = shutil.which("node") or str(Path.home() / ".local/bin/node")
     result = subprocess.run(
@@ -178,7 +210,7 @@ assert.equal(coverage.ids.length, 5);
     assert result.returncode == 0, result.stderr
 
 
-def test_fragments_round_trip_and_offline_matches_default(tmp_path):
+def test_fragments_round_trip_without_offline_copy(tmp_path):
     payload = _fixture()
     chart = tmp_path / "charts" / "preview" / "sample.jpg"
     chart.parent.mkdir(parents=True)
@@ -186,13 +218,17 @@ def test_fragments_round_trip_and_offline_matches_default(tmp_path):
     for row in (payload["candidates"][0], payload["review_setups"][-1]):
         row["chart_path"] = str(chart)
     inline = write_html_payload(payload, tmp_path / "inline.html").read_text()
+    (tmp_path / "index.offline.html").write_text("legacy offline report")
     paged = write_html_payload(payload, tmp_path / "index.html", paged=True).read_text()
     assert 'id="cardPageIndex"' not in inline
     assert 'src="charts/preview/sample.jpg"' in paged
     assert 'loading="eager" fetchpriority="high"' in paged
     assert paged.count("<noscript>") == 1
-    assert 'location.replace("index.offline.html")' in paged
-    assert (tmp_path / "index.offline.html").read_text() == inline
+    assert "index.offline.html" not in paged
+    assert not (tmp_path / "index.offline.html").exists()
+    assert "More cards require HTTP(S)." in paged
+    assert "location.protocol === 'file:'" in paged
+    assert 'id="localCardNotice"' not in inline
     expected = re.findall(r'<article class="[^"]*result-card[^"]*"[^>]*>.*?</article>', inline, re.S)
     index = _read_index(paged)
     fragment_cards = [card for name in index["fragments"] for card in json.loads((tmp_path / name).read_text())]
@@ -208,6 +244,109 @@ def test_fragments_round_trip_and_offline_matches_default(tmp_path):
     assert len(_ReportMarkup(paged).items) == 5 + 6 * PAGE_CARD_COUNT
     assert any("data-lazy-details" in card for card in fragment_cards)
     assert validate_published_site(tmp_path)["checked_assets"] == 1
+
+
+def test_chart_previews_are_used_for_inline_and_fragment_images(tmp_path):
+    chart = tmp_path / "charts" / "sample.jpg"
+    preview = chart.parent / "preview" / chart.name
+    preview.parent.mkdir(parents=True)
+    chart.write_bytes(b"full chart")
+    preview.write_bytes(b"preview chart")
+    candidates = [_candidate(f"C{i}", "bb", 90, "WAITING") for i in range(PAGE_CARD_COUNT + 1)]
+    for row in candidates:
+        row["chart_path"] = str(chart)
+    payload = result_payload(candidates, [], {"timeframe": "D1"})
+    inline = write_html_payload(payload, tmp_path / "inline.html").read_text()
+    paged = write_html_payload(payload, tmp_path / "index.html", paged=True).read_text()
+    index = _read_index(paged)
+    fragments = "\n".join(
+        card for name in index["fragments"] for card in json.loads((tmp_path / name).read_text())
+    )
+    assert 'class="lazy-chart" src="charts/preview/sample.jpg"' in paged
+    assert 'class="lazy-chart" data-src="charts/preview/sample.jpg"' in paged
+    for markup in (inline, paged, fragments):
+        assert 'href="charts/sample.jpg"' in markup
+        sources = re.findall(r'<img class="lazy-chart" (?:data-)?src="([^"]+)"', markup)
+        assert sources and set(sources) == {"charts/preview/sample.jpg"}
+
+
+def test_filter_fragments_load_in_parallel_and_render_in_order(tmp_path):
+    html = write_html_payload({}, tmp_path / "index.html", paged=True).read_text()
+    script = re.search(r"    function createPagination\(.*?\n    }", html, re.S)[0]
+    script += """
+const assert = require('node:assert/strict');
+const idle = [], active = new Map(), started = [], cards = [];
+const window = {requestIdleCallback: callback => idle.push(callback)};
+const list = {children: cards, insertBefore(card, next) {
+  cards.splice(next ? cards.indexOf(next) : cards.length, 0, card);
+}};
+const button = {addEventListener(_, callback) { this.click = callback; }, setAttribute() {}};
+const message = {}, count = {};
+const fields = {'[data-card-list]': list, '[data-card-sentinel]': {}, 'button.show-more': button,
+                '[data-card-message]': message};
+const section = {dataset: {cardSection: 'qualified'}, querySelector: selector => fields[selector]};
+const document = {
+  querySelectorAll: () => [section],
+  querySelector: selector => selector.startsWith('[data-card-count') ? count : null,
+  createElement: () => ({
+    set innerHTML(id) { this.content = {firstElementChild: {id, remove: () => {
+      const at = cards.findIndex(card => card.id === id);
+      cards.splice(at, 1);
+    }}}; }
+  })
+};
+const filterable = [], imageObserver = null;
+const observeDeferredImages = () => {};
+const fetch = (id, {priority}) => new Promise(resolve => {
+  assert(!active.has(id));
+  active.set(id, resolve);
+  started.push([id, priority]);
+});
+const tick = () => new Promise(setImmediate);
+async function finish(id, ok = true) {
+  const resolve = active.get(id);
+  assert(resolve, 'Expected an active request for ' + id);
+  active.delete(id);
+  resolve({ok, json: async () => [id]});
+  await tick();
+}
+async function run() {
+  const ids = Array.from({length: 12}, (_, id) => id);
+  const pagination = createPagination({fragments: ids});
+  idle.shift()();
+  assert.deepEqual(started, [[0, 'low'], [1, 'low']]);
+  const matches = ids.slice(1, 9).map(fragment => ({isCard: true, section: 'qualified', fragment, offset: 0}));
+  pagination.render(matches, new Map([['qualified', matches.length]]));
+  assert.deepEqual([...active.keys()], [0, 1, 2, 3, 4, 5]);
+  assert(started.slice(2).every(([, priority]) => priority === 'high'));
+  await finish(5);
+  assert.deepEqual(cards.map(card => card.id), [5]);
+  assert(active.has(6));
+  await finish(3, false);
+  await finish(7);
+  await finish(8);
+  await finish(6);
+  await finish(4);
+  await finish(2);
+  assert.equal(idle.length, 0);
+  await finish(1);
+  assert.deepEqual(cards.map(card => card.id), [1, 2, 4, 5, 6, 7, 8]);
+  assert.equal(button.textContent, 'Retry loading cards');
+  button.click();
+  await finish(3);
+  assert.deepEqual(cards.map(card => card.id), ids.slice(1, 9));
+  assert.equal(button.hidden, true);
+  idle.shift()();
+  assert.deepEqual([...active.keys()], [0, 9]);
+  pagination.render(matches.slice(4), new Map([['qualified', 4]]));
+  await tick();
+  assert.deepEqual(cards.map(card => card.id), ids.slice(5, 9));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    node = shutil.which("node") or str(Path.home() / ".local/bin/node")
+    result = subprocess.run([node, "-e", script], text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
 
 
 def test_validate_site_checks_fragments_and_fragment_only_assets(tmp_path):
