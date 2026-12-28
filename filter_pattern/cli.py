@@ -97,7 +97,12 @@ def main(argv: list[str] | None = None) -> int:
         "--chart-workers",
         type=int,
         default=_default_chart_workers(),
-        help="parallel workers for near-match/review chart rendering",
+        help="parallel workers for chart rendering",
+    )
+    market_parser.add_argument(
+        "--preview-only-reviews",
+        action="store_true",
+        help="write only preview images for review and near-match pattern charts",
     )
     market_parser.add_argument(
         "--previous-results",
@@ -160,7 +165,17 @@ def main(argv: list[str] | None = None) -> int:
         "--chart-workers",
         type=int,
         default=_default_chart_workers(),
-        help="parallel workers for near-match/review chart rendering",
+        help="parallel workers for chart rendering",
+    )
+    all_market_parser.add_argument(
+        "--preview-only-reviews",
+        action="store_true",
+        help="write only preview images for review and near-match pattern charts",
+    )
+    all_market_parser.add_argument(
+        "--no-html",
+        action="store_true",
+        help="skip writing index.html for CI shard scans whose HTML is not published",
     )
     all_market_parser.add_argument(
         "--previous-results",
@@ -406,6 +421,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.near_match_chart_limit,
                 args.previous_results,
                 args.chart_workers,
+                preview_only_reviews=args.preview_only_reviews,
             )
             print(f"Wrote {results_path}")
             print(f"Wrote {Path(args.out) / 'index.html'}")
@@ -426,9 +442,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.near_match_chart_limit,
                 args.previous_results,
                 args.chart_workers,
+                preview_only_reviews=args.preview_only_reviews,
+                write_html=not args.no_html,
             )
             print(f"Wrote {results_path}")
-            print(f"Wrote {Path(args.out) / 'index.html'}")
+            if not args.no_html:
+                print(f"Wrote {Path(args.out) / 'index.html'}")
             return 0
         if args.command == "direction-backtest":
             results_path = run_direction_backtest(

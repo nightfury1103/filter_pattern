@@ -179,6 +179,7 @@ def scan_market(
     near_match_chart_limit: int = NEAR_MATCH_CHART_LIMIT,
     previous_results_path: str | Path | None = None,
     chart_workers: int = 1,
+    preview_only_reviews: bool = False,
 ) -> Path:
     active_timeframe = _normalize_timeframe(timeframe)
 
@@ -194,6 +195,7 @@ def scan_market(
 
     candidates: list[dict] = []
     rejected: list[dict] = []
+    candidate_candles: dict[str, tuple[ScanResult, list]] = {}
     rejected_candles: dict[str, tuple[ScanResult, list]] = {}
     universe, exness_catalog = _market_universe(universe_name, broker_filter, markets)
     universe, crypto_settings = _expand_crypto_if_supported(universe, data_provider)
@@ -219,6 +221,7 @@ def scan_market(
             symbol, active_timeframe, data, pattern_runs, chart_dir, vcp_config,
             candidates, rejected, rejected_candles,
             direction_contexts.get(symbol.symbol),
+            candidate_candles=candidate_candles,
         )
         if error is not None:
             last_symbol_error = error
@@ -243,6 +246,7 @@ def scan_market(
             "vcp": vcp_config.__dict__,
             "universe_count": len(universe),
             "chart_workers": chart_workers,
+            "preview_only_reviews": preview_only_reviews,
         },
         rejected_candles,
         chart_dir,
@@ -250,6 +254,8 @@ def scan_market(
         near_match_chart_limit,
         chart_workers=chart_workers,
         last_symbol_error=last_symbol_error,
+        candidate_candles=candidate_candles,
+        preview_only_reviews=preview_only_reviews,
     )
     apply_watchlist_changes(payload, previous_results_path)
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
@@ -283,6 +289,8 @@ def scan_all_market(
     near_match_chart_limit: int = NEAR_MATCH_CHART_LIMIT,
     previous_results_path: str | Path | None = None,
     chart_workers: int = 1,
+    preview_only_reviews: bool = False,
+    write_html: bool = True,
 ) -> Path:
     active_timeframe = _normalize_timeframe(timeframe)
 
@@ -294,6 +302,7 @@ def scan_all_market(
 
     candidates: list[dict] = []
     rejected: list[dict] = []
+    candidate_candles: dict[str, tuple[ScanResult, list]] = {}
     rejected_candles: dict[str, tuple[ScanResult, list]] = {}
     universe, exness_catalog = _market_universe(universe_name, broker_filter, markets)
     universe, crypto_settings = _expand_crypto_if_supported(universe, data_provider)
@@ -320,6 +329,7 @@ def scan_all_market(
             symbol, active_timeframe, data, pattern_runs, chart_dir, vcp_config,
             candidates, rejected, rejected_candles,
             direction_contexts.get(symbol.symbol),
+            candidate_candles=candidate_candles,
         )
         if error is not None:
             last_symbol_error = error
@@ -346,6 +356,7 @@ def scan_all_market(
             "pattern_count": len(pattern_runs),
             "patterns": [{"technique": technique, "setup": setup} for technique, setup in pattern_runs],
             "chart_workers": chart_workers,
+            "preview_only_reviews": preview_only_reviews,
         },
         rejected_candles,
         chart_dir,
@@ -353,6 +364,8 @@ def scan_all_market(
         near_match_chart_limit,
         chart_workers=chart_workers,
         last_symbol_error=last_symbol_error,
+        candidate_candles=candidate_candles,
+        preview_only_reviews=preview_only_reviews,
     )
     apply_watchlist_changes(payload, previous_results_path)
     _attach_rrg_references_if_available(payload, output_dir, active_timeframe, exness_catalog)
@@ -367,7 +380,8 @@ def scan_all_market(
         )
     results_path = output_dir / "results.json"
     results_path.write_text(json.dumps(payload, indent=2))
-    write_html_report(results_path, output_dir / "index.html")
+    if write_html:
+        write_html_report(results_path, output_dir / "index.html")
     return results_path
 
 
@@ -954,9 +968,11 @@ def _scan_symbol(
     rejected: list[dict],
     rejected_candles: dict[str, tuple[ScanResult, list]],
     direction_context: DirectionMarketContext | None = None,
+    candidate_candles: dict[str, tuple[ScanResult, list]] | None = None,
 ) -> Exception | None:
     symbol_candidates = []
     symbol_rejected = []
+    symbol_candidate_candles = {}
     symbol_rejected_candles = {}
     for technique, setup in pattern_runs:
         try:
@@ -964,12 +980,14 @@ def _scan_symbol(
             evidence = _apply_ema_side_guard(evidence, candles, vcp_config, technique, setup)
             evidence = _apply_near_trigger_volume_signal(evidence, candles, vcp_config)
             result = ScanResult(symbol=symbol, timeframe=timeframe, evidence=evidence, technique=technique, setup=setup)
-            if evidence.qualified:
+            if evidence.qualified and candidate_candles is None:
                 chart_path = render_chart(result, candles, chart_dir, vcp_config)
                 result = replace(result, chart_path=str(chart_path))
             row = _result_json_with_direction(result, candles, direction_context, vcp_config=vcp_config)
             if evidence.qualified:
                 symbol_candidates.append(row)
+                if candidate_candles is not None:
+                    symbol_candidate_candles[_result_key(row)] = (result, candles)
             else:
                 symbol_rejected.append(row)
                 symbol_rejected_candles[_result_key(row)] = (result, candles)
@@ -979,6 +997,8 @@ def _scan_symbol(
 
     candidates.extend(symbol_candidates)
     rejected.extend(symbol_rejected)
+    if candidate_candles is not None:
+        candidate_candles.update(symbol_candidate_candles)
     rejected_candles.update(symbol_rejected_candles)
     return None
 
@@ -994,6 +1014,8 @@ def _payload_with_near_match_charts(
     review_setup_chart_limit: int = REVIEW_SETUP_CHART_LIMIT,
     chart_workers: int = 1,
     last_symbol_error: Exception | None = None,
+    candidate_candles: dict[str, tuple[ScanResult, list]] | None = None,
+    preview_only_reviews: bool = False,
 ) -> dict:
     payload = result_payload(candidates, rejected, config)
     chart_rows = (
@@ -1001,7 +1023,20 @@ def _payload_with_near_match_charts(
         + _review_setup_chart_rows(payload.get("review_setups", []), review_setup_chart_limit)
     )
     rendered_keys = set()
-    render_tasks: list[tuple[str, ScanResult, list]] = []
+    all_stored: dict[str, tuple[ScanResult, list]] = {}
+    render_tasks: list[tuple[str, ScanResult, list, bool]] = []
+    if candidate_candles:
+        for candidate_row in candidates:
+            key = _result_key(candidate_row)
+            if key in rendered_keys:
+                continue
+            stored = candidate_candles.get(key)
+            if stored is None:
+                continue
+            rendered_keys.add(key)
+            all_stored[key] = stored
+            scan_result, candles = stored
+            render_tasks.append((key, scan_result, candles, False))
     for chart_row in chart_rows:
         key = _result_key(chart_row)
         if key in rendered_keys:
@@ -1010,14 +1045,15 @@ def _payload_with_near_match_charts(
         stored = rejected_candles.get(key)
         if stored is None:
             continue
+        all_stored[key] = stored
         scan_result, candles = stored
-        render_tasks.append((key, scan_result, candles))
-    rendered = _render_review_charts(render_tasks, chart_dir, vcp_config, chart_workers)
+        render_tasks.append((key, scan_result, candles, preview_only_reviews))
+    rendered = _render_chart_tasks(render_tasks, chart_dir, vcp_config, chart_workers)
     failed_symbols = {}
     for key, result in rendered.items():
         if isinstance(result, Exception):
             last_symbol_error = result
-            scan_result, _ = rejected_candles[key]
+            scan_result, _ = all_stored[key]
             symbol = scan_result.symbol
             identity = (symbol.market, symbol.symbol, symbol.tradingview_symbol)
             if identity not in failed_symbols:
@@ -1049,6 +1085,21 @@ def _render_review_charts(
     chart_dir: Path,
     vcp_config: VCPConfig,
     chart_workers: int = 1,
+    preview_only: bool = False,
+) -> dict[str, str | Exception]:
+    return _render_chart_tasks(
+        [(key, scan_result, candles, preview_only) for key, scan_result, candles in render_tasks],
+        chart_dir,
+        vcp_config,
+        chart_workers,
+    )
+
+
+def _render_chart_tasks(
+    render_tasks: list[tuple[str, ScanResult, list, bool]],
+    chart_dir: Path,
+    vcp_config: VCPConfig,
+    chart_workers: int = 1,
 ) -> dict[str, str | Exception]:
     if not render_tasks:
         return {}
@@ -1057,15 +1108,17 @@ def _render_review_charts(
         try:
             with ProcessPoolExecutor(max_workers=min(workers, len(render_tasks))) as executor:
                 futures = [
-                    executor.submit(_render_review_chart_worker, key, scan_result, candles, chart_dir, vcp_config)
-                    for key, scan_result, candles in render_tasks
+                    executor.submit(_render_review_chart_worker, key, scan_result, candles, chart_dir, vcp_config, preview_only)
+                    for key, scan_result, candles, preview_only in render_tasks
                 ]
-                return dict(future.result() for future in as_completed(futures))
+                results = [future.result() for future in as_completed(futures)]
+                by_key = dict(results)
+                return {key: by_key[key] for key, *_ in render_tasks if key in by_key}
         except (NotImplementedError, OSError):
             pass
     return dict(
-        _render_review_chart_worker(key, scan_result, candles, chart_dir, vcp_config)
-        for key, scan_result, candles in render_tasks
+        _render_review_chart_worker(key, scan_result, candles, chart_dir, vcp_config, preview_only)
+        for key, scan_result, candles, preview_only in render_tasks
     )
 
 
@@ -1075,14 +1128,21 @@ def _render_review_chart_worker(
     candles: list,
     chart_dir: Path,
     vcp_config: VCPConfig,
+    preview_only: bool = False,
 ) -> tuple[str, str | Exception]:
     try:
+        if preview_only:
+            return key, str(render_chart(scan_result, candles, chart_dir, vcp_config, preview_only=True))
         return key, str(render_chart(scan_result, candles, chart_dir, vcp_config))
     except Exception as exc:
         return key, exc
 
 
 def _attach_chart_path(payload: dict, rejected: list[dict], key: str, chart_path: str) -> None:
+    for candidate_item in payload.get("candidates", []):
+        if _result_key(candidate_item) == key:
+            candidate_item["chart_path"] = chart_path
+            break
     for review_item in payload.get("review_setups", []):
         if _result_key(review_item) == key:
             review_item["chart_path"] = chart_path

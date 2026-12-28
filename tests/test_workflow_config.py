@@ -200,3 +200,45 @@ def test_exness_relay_restored_before_us_stock_shard_scans():
         assert steps.index(fetch) < steps.index(scan)
     build = next(step for step in jobs["deploy"]["steps"] if step["name"] == "Build combined D1 report")
     assert "--exness-debug public/debug/exness_stocks.json" in build["run"]
+
+
+def test_pages_workflow_uses_fast_scan_and_combine_options() -> None:
+    jobs = yaml.safe_load(Path(".github/workflows/scanner-pages-v2.yml").read_text())["jobs"]
+    for timeframe in ("D1", "H4"):
+        scan_step = next(
+            step for step in jobs[f"scan_{timeframe.lower()}_shard"]["steps"] if step["name"] == f"Scan {timeframe} shard"
+        )
+        assert "--preview-only-reviews" in scan_step["run"]
+        assert "--no-html" in scan_step["run"]
+
+        build_step = next(
+            step for step in jobs["deploy"]["steps"] if step["name"] == f"Build combined {timeframe} report"
+        )
+        assert "--paged" in build_step["run"]
+        assert f"--out-dir scanner-state/{timeframe.lower()}" in build_step["run"]
+        assert build_step["run"].count("filter_pattern.cli watchlist-state") == 1
+        assert "--out \"scanner-state/" not in build_step["run"]
+
+
+def test_pages_workflow_runs_compass_in_parallel_and_tolerates_failure() -> None:
+    jobs = yaml.safe_load(Path(".github/workflows/scanner-pages-v2.yml").read_text())["jobs"]
+    compass = jobs["compass"]
+    deploy = jobs["deploy"]
+
+    assert "needs" not in compass
+    assert compass["if"] == jobs["scan_d1_shard"]["if"]
+    compass_steps = {step["name"]: step for step in compass["steps"]}
+    assert "python -m filter_pattern.compass_publish --out public/compass" in compass_steps["Refresh experimental D1 Market Compass"]["run"]
+    assert compass_steps["Upload Market Compass artifact"]["uses"] == "actions/upload-artifact@v4"
+    assert compass_steps["Upload Market Compass artifact"]["with"]["name"] == "market-compass"
+    assert compass_steps["Upload Market Compass artifact"]["with"]["path"] == "public/compass"
+
+    assert set(deploy["needs"]) == {"scan_d1_shard", "scan_h4_shard", "compass"}
+    assert "needs.compass.result" not in deploy["if"]
+    deploy_steps = {step["name"]: step for step in deploy["steps"]}
+    assert "Refresh experimental D1 Market Compass" not in deploy_steps
+    download = deploy_steps["Download Market Compass artifact"]
+    assert download["if"] == "needs.compass.result == 'success'"
+    assert download["continue-on-error"] is True
+    assert download["with"]["name"] == "market-compass"
+    assert download["with"]["path"] == "public/compass"

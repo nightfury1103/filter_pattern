@@ -8,7 +8,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import ticker as mticker
+from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.patches import Rectangle
+from PIL import Image
 
 from .models import Candle, ScanResult, VCPConfig
 from .util import safe_filename
@@ -28,8 +30,20 @@ BASE_LINE_WIDTH = 2.4
 PRIMARY_LINE_WIDTH = 3.0
 EMA_LINE_WIDTH = 3.4
 ANNOTATION_FONT_SIZE = 10
+FULL_DPI = 120
+FULL_QUALITY = 82
 PREVIEW_DPI = 64
 PREVIEW_QUALITY = 64
+
+
+def _canvas_rgb_image(fig) -> Image.Image:
+    fig.canvas.draw()
+    width, height = fig.canvas.get_width_height()
+    return Image.frombuffer("RGBA", (width, height), fig.canvas.buffer_rgba(), "raw", "RGBA", 0, 1).convert("RGB")
+
+
+def _save_jpeg(image: Image.Image, path: Path, quality: int) -> None:
+    image.save(path, format="JPEG", quality=quality, optimize=True)
 
 
 def render_chart(
@@ -37,6 +51,7 @@ def render_chart(
     candles: list[Candle],
     out_dir: str | Path,
     config: VCPConfig,
+    preview_only: bool = False,
 ) -> Path:
     chart_dir = Path(out_dir)
     chart_dir.mkdir(parents=True, exist_ok=True)
@@ -49,10 +64,12 @@ def render_chart(
     dates = _session_positions(plot_candles)
     candle_width = _candle_width(dates)
 
+    active_dpi = PREVIEW_DPI if preview_only else FULL_DPI
     fig, (price_ax, volume_ax) = plt.subplots(
         2,
         1,
         figsize=_figure_size(result.timeframe),
+        dpi=active_dpi,
         sharex=True,
         gridspec_kw={"height_ratios": [4, 1], "hspace": 0.03},
         constrained_layout=True,
@@ -131,21 +148,16 @@ def render_chart(
     price_ax.tick_params(axis="both", labelsize=10, width=1.2, colors="#111111")
     volume_ax.tick_params(axis="both", labelsize=9, width=1.2, colors="#111111")
     fig.autofmt_xdate()
-    fig.savefig(
-        output_path,
-        dpi=120,
-        format="jpg",
-        pil_kwargs={"quality": 82, "optimize": True, "progressive": True},
-    )
+    image = _canvas_rgb_image(fig)
+    fig_w, fig_h = fig.get_size_inches()
+    plt.close(fig)
     preview_path = _preview_path(output_path)
     preview_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(
-        preview_path,
-        dpi=PREVIEW_DPI,
-        format="jpg",
-        pil_kwargs={"quality": PREVIEW_QUALITY, "optimize": True, "progressive": True},
-    )
-    plt.close(fig)
+    preview_size = (int(fig_w * PREVIEW_DPI), int(fig_h * PREVIEW_DPI))
+    if not preview_only:
+        _save_jpeg(image, output_path, FULL_QUALITY)
+    preview_image = image if image.size == preview_size else image.resize(preview_size, Image.Resampling.LANCZOS)
+    _save_jpeg(preview_image, preview_path, PREVIEW_QUALITY)
     return output_path
 
 
@@ -154,31 +166,54 @@ def _preview_path(output_path: Path) -> Path:
 
 
 def _draw_candles(ax, candles: list[Candle], dates: list[float], width: float) -> None:
+    if not candles:
+        return
     body_floor = _minimum_body_height(candles)
-    for candle, date in zip(candles, dates, strict=True):
-        up = candle.close >= candle.open
-        face = UP_CANDLE_FACE if up else DOWN_CANDLE_FACE
-        ax.vlines(date, candle.low, candle.high, color=CANDLE_EDGE, linewidth=1.45, zorder=2)
+    half_width = width / 2
+    wick_segments = [((d, c.low), (d, c.high)) for c, d in zip(candles, dates, strict=True)]
+    body_verts = []
+    body_faces = []
+    for candle, d in zip(candles, dates, strict=True):
         body_low = min(candle.open, candle.close)
-        body_height = max(abs(candle.close - candle.open), body_floor)
-        ax.add_patch(
-            Rectangle(
-                (date - width / 2, body_low),
-                width,
-                body_height,
-                facecolor=face,
-                edgecolor=CANDLE_EDGE,
-                linewidth=1.15,
-                zorder=3,
-            )
+        body_high = body_low + max(abs(candle.close - candle.open), body_floor)
+        left = d - half_width
+        right = d + half_width
+        body_verts.append(((left, body_low), (right, body_low), (right, body_high), (left, body_high)))
+        body_faces.append(UP_CANDLE_FACE if candle.close >= candle.open else DOWN_CANDLE_FACE)
+
+    ax.add_collection(LineCollection(wick_segments, colors=CANDLE_EDGE, linewidths=1.45, zorder=2))
+    ax.add_collection(
+        PolyCollection(
+            body_verts,
+            facecolors=body_faces,
+            edgecolors=CANDLE_EDGE,
+            linewidths=1.15,
+            zorder=3,
         )
+    )
     padding = _date_step(dates) * 4
+    low_min = min(c.low for c in candles)
+    high_max = max(c.high for c in candles)
+    ax.update_datalim([(dates[0] - half_width, low_min), (dates[-1] + half_width, high_max)])
+    ax.autoscale_view(scalex=False, scaley=True)
     ax.set_xlim(dates[0] - padding, dates[-1] + padding)
 
 
 def _draw_volume(ax, candles: list[Candle], dates: list[float], width: float) -> None:
+    if not candles:
+        return
+    half_width = width / 2
+    verts = [
+        ((d - half_width, 0.0), (d + half_width, 0.0), (d + half_width, c.volume), (d - half_width, c.volume))
+        for c, d in zip(candles, dates, strict=True)
+    ]
     colors = [VOLUME_UP if c.close >= c.open else VOLUME_DOWN for c in candles]
-    ax.bar(dates, [c.volume for c in candles], color=colors, width=width)
+    ax.add_collection(PolyCollection(verts, facecolors=colors, edgecolors="none"))
+    max_volume = max(c.volume for c in candles)
+    if max_volume > 0:
+        ax.set_ylim(0.0, max_volume * 1.05)
+    else:
+        ax.set_ylim(0.0, 1.0)
 
 
 def _draw_ema(ax, candles: list[Candle], dates: list[float], period: int) -> None:
@@ -208,6 +243,8 @@ def _emphasize_chart_artists(ax) -> None:
     for line in ax.lines:
         line.set_linewidth(max(line.get_linewidth(), BASE_LINE_WIDTH))
     for collection in ax.collections:
+        if collection.get_zorder() == 3:
+            continue
         if hasattr(collection, "set_linewidth"):
             collection.set_linewidth(max(BASE_LINE_WIDTH, 2.0))
     for patch in ax.patches:

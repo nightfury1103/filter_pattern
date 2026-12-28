@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Callable
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from datetime import timedelta
@@ -21,7 +22,9 @@ import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import requests
 
-from .chart import render_chart
+from PIL import Image
+
+from .chart import _canvas_rgb_image, _save_jpeg, render_chart
 from .data import load_config
 from .detector import detect_pattern
 from .exness_catalog import catalog_diagnostics, catalog_symbols, load_exness_stocks
@@ -211,7 +214,11 @@ def rrg_confidence(intent: dict) -> dict:
 
 
 def attach_rrg_references(
-    payload: dict, output_dir: str | Path, timeframe: str = "D1", exness_catalog: dict | None = None,
+    payload: dict,
+    output_dir: str | Path,
+    timeframe: str = "D1",
+    exness_catalog: dict | None = None,
+    chart_workers: int | None = None,
 ) -> dict:
     stock_symbols: dict[str, set[str]] = defaultdict(set)
     for row in payload.get("candidates", []) + payload.get("rejected", []) + payload.get("watchlist_dropped", []):
@@ -296,19 +303,33 @@ def attach_rrg_references(
     chart_cache: dict[str, Path] = {}
     attached = 0
     all_selections = list(selections.values())
+    by_sector: dict[str, list[RRGSelection]] = defaultdict(list)
+    for item in all_selections:
+        by_sector[item.sector].append(item)
+
+    render_tasks: list[tuple[str, RRGSelection, list[RRGSelection]]] = []
+    seen_render_symbols: set[str] = set()
     for row in rows:
         symbol = str(row.get("symbol") or "")
         selected = selections.get(symbol)
-        if selected is None:
+        if selected is None or symbol in seen_render_symbols:
             continue
+        seen_render_symbols.add(symbol)
+        render_tasks.append((symbol, selected, by_sector[selected.sector]))
+
+    rendered = _render_rrg_proof_tasks(render_tasks, rrg_dir, chart_workers)
+    for symbol, result in rendered.items():
+        if isinstance(result, Exception):
+            errors.append(f"{symbol}: {result}")
+        else:
+            chart_cache[symbol] = result
+
+    for row in rows:
+        symbol = str(row.get("symbol") or "")
+        selected = selections.get(symbol)
         rrg_path = chart_cache.get(symbol)
-        if rrg_path is None:
-            try:
-                rrg_path = _render_stock_rrg_proof(selected, all_selections, rrg_dir)
-            except Exception as exc:
-                errors.append(f"{symbol}: {exc}")
-                continue
-            chart_cache[symbol] = rrg_path
+        if selected is None or rrg_path is None:
+            continue
         row["rrg"] = _rrg_json(selected, rrg_path)
         attached += 1
 
@@ -1513,6 +1534,53 @@ def _series_from_stockcharts(payload: dict, symbols: list[str]) -> dict[str, lis
     return {symbol: points for symbol, points in series.items() if points}
 
 
+def _default_rrg_chart_workers(chart_workers: int | None) -> int:
+    if chart_workers is not None:
+        return max(1, int(chart_workers))
+    raw = os.environ.get("CHART_RENDER_WORKERS", "1")
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 1
+
+
+def _render_rrg_proof_worker(
+    symbol: str,
+    selected: RRGSelection,
+    sector_selections: list[RRGSelection],
+    out_dir: Path,
+) -> tuple[str, Path | Exception]:
+    try:
+        return symbol, _render_stock_rrg_proof(selected, sector_selections, out_dir)
+    except Exception as exc:
+        return symbol, exc
+
+
+def _render_rrg_proof_tasks(
+    render_tasks: list[tuple[str, RRGSelection, list[RRGSelection]]],
+    out_dir: Path,
+    chart_workers: int | None = None,
+) -> dict[str, Path | Exception]:
+    if not render_tasks:
+        return {}
+    workers = _default_rrg_chart_workers(chart_workers)
+    if workers > 1 and len(render_tasks) > 1:
+        try:
+            with ProcessPoolExecutor(max_workers=min(workers, len(render_tasks))) as executor:
+                futures = [
+                    executor.submit(_render_rrg_proof_worker, symbol, selected, sector_selections, out_dir)
+                    for symbol, selected, sector_selections in render_tasks
+                ]
+                by_symbol = dict(future.result() for future in as_completed(futures))
+                return {symbol: by_symbol[symbol] for symbol, _, _ in render_tasks if symbol in by_symbol}
+        except (NotImplementedError, OSError):
+            pass
+    return dict(
+        _render_rrg_proof_worker(symbol, selected, sector_selections, out_dir)
+        for symbol, selected, sector_selections in render_tasks
+    )
+
+
 def _render_stock_rrg_proof(selected: RRGSelection, selections: list[RRGSelection], out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     sector_items = [item for item in selections if item.sector == selected.sector]
@@ -1621,16 +1689,15 @@ def _render_stock_rrg_proof(selected: RRGSelection, selections: list[RRGSelectio
     )
     plt.subplots_adjust(left=0.075, right=0.99, top=0.86, bottom=0.10)
     output_path = out_dir / f"{_safe_name(selected.symbol)}-rrg-proof.jpg"
-    fig.savefig(output_path, format="jpg", pil_kwargs={"quality": 86, "optimize": True, "progressive": True})
+    image = _canvas_rgb_image(fig)
+    fig_w, fig_h = fig.get_size_inches()
+    plt.close(fig)
+    _save_jpeg(image, output_path, 86)
     preview_path = _preview_path(output_path)
     preview_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(
-        preview_path,
-        dpi=RRG_PREVIEW_DPI,
-        format="jpg",
-        pil_kwargs={"quality": RRG_PREVIEW_QUALITY, "optimize": True, "progressive": True},
-    )
-    plt.close(fig)
+    preview_size = (int(fig_w * RRG_PREVIEW_DPI), int(fig_h * RRG_PREVIEW_DPI))
+    preview_image = image if image.size == preview_size else image.resize(preview_size, Image.Resampling.LANCZOS)
+    _save_jpeg(preview_image, preview_path, RRG_PREVIEW_QUALITY)
     return output_path
 
 
@@ -1701,16 +1768,15 @@ def _render_rrg_overview_chart(selections: list[RRGSelection], output_path: Path
         va="top",
     )
     plt.subplots_adjust(left=0.075, right=0.99, top=0.86, bottom=0.10)
-    fig.savefig(output_path, format="jpg", pil_kwargs={"quality": 88, "optimize": True, "progressive": True})
+    image = _canvas_rgb_image(fig)
+    fig_w, fig_h = fig.get_size_inches()
+    plt.close(fig)
+    _save_jpeg(image, output_path, 88)
     preview_path = _preview_path(output_path)
     preview_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(
-        preview_path,
-        dpi=RRG_PREVIEW_DPI,
-        format="jpg",
-        pil_kwargs={"quality": RRG_PREVIEW_QUALITY, "optimize": True, "progressive": True},
-    )
-    plt.close(fig)
+    preview_size = (int(fig_w * RRG_PREVIEW_DPI), int(fig_h * RRG_PREVIEW_DPI))
+    preview_image = image if image.size == preview_size else image.resize(preview_size, Image.Resampling.LANCZOS)
+    _save_jpeg(preview_image, preview_path, RRG_PREVIEW_QUALITY)
     return output_path
 
 
