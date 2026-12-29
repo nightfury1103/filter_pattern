@@ -12,7 +12,7 @@ import pytest
 
 from filter_pattern.cli import main
 from filter_pattern.report import PAGE_CARD_COUNT, result_payload, validate_published_site, write_html_payload
-from tests.test_report_chart import _candidate
+from tests.test_report_chart import _candidate, _overview_representative
 
 
 def _fixture() -> dict:
@@ -91,6 +91,153 @@ class _ReportMarkup(HTMLParser):
 
 def _read_index(html):
     return json.loads(re.search(r'<script type="application/json" id="cardPageIndex">(.*?)</script>', html).group(1))
+
+
+def test_rrg_focus_in_inline_and_paged_reports(tmp_path):
+    fixture = _fixture()
+    btc = _overview_representative("BTCUSDT", "Crypto", "LEADING", display_symbol="BTCUSD")
+    eth = _overview_representative("ETHUSDT", "Crypto", "LAGGING")
+    metal = _overview_representative("XAUUSD", "Commodity", "IMPROVING")
+    for timeframe in ("D1", "H4"):
+        stock = _candidate("AAPL", "bb", 90, "WAITING")
+        stock.update(market="US stock", timeframe=timeframe, sector="Information Technology",
+                     rrg=_overview_representative("AAPL", "US stock", "LEADING")["rrg"])
+        crypto = _candidate("BTCUSDT", "bb", 92, "WAITING")
+        crypto.update(market="Crypto", timeframe=timeframe, rrg=btc["rrg"])
+        payload = result_payload([stock, crypto], [], {"timeframe": timeframe})
+        payload["rrg_reference"] = {"market_representatives": [btc, eth, metal]}
+        payload["sector_rrg"] = fixture["sector_rrg"]
+        overviews = []
+        for paged in (False, True):
+            html = write_html_payload(payload, tmp_path / f"{timeframe}-{paged}" / "index.html", paged=paged).read_text()
+            overviews.append(re.search(r'<section class="rrg-overview">.*?</section>', html, re.S)[0])
+            assert 'data-rrg-market="Crypto"' in overviews[-1]
+            assert 'data-rrg-focus-shell="market|Crypto" hidden' in overviews[-1]
+            assert 'data-rrg-focus-shell="symbol|Commodity|XAUUSD" data-rrg-focus-alias="market|Commodity" hidden' in overviews[-1]
+            assert 'data-sector-market="US stock"' in html
+            markers = re.findall(r'<marker id="([^"]+)"', html)
+            assert len(markers) == len(set(markers))
+        assert overviews[0] == overviews[1]
+
+    node = Path.home() / ".local/bin/node"
+    page_script = re.search(r'<script>\s*(const search = .*?)</script>', html, re.S)[1]
+    check = subprocess.run([str(node), "--check"], input=page_script, text=True, capture_output=True, timeout=20)
+    assert check.returncode == 0, check.stderr
+    focus_script = page_script[page_script.index("    const rrgOverview ="):page_script.index("    function recordFromElement")]
+    market_events = page_script[page_script.index("    marketFilter.addEventListener('change'"):
+                                page_script.index("    for (const control of sectorActions)")]
+    harness = """
+const assert = require('node:assert/strict');
+function target(dataset = {}) {
+  const listeners = new Map();
+  return {
+    dataset, listeners, hidden: false,
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    fire(type, event = {}) { listeners.get(type)(event); },
+    focus(options) { assert.equal(options.preventScroll, true); document.activeElement = this; }
+  };
+}
+const overview = target();
+const marketFilter = target();
+const sectorFilter = target();
+const mode = {};
+const reset = target();
+const all = Object.assign(target({rrgMarket: 'all'}), {hidden: false});
+const crypto = target({rrgMarket: 'Crypto'});
+const marketShells = [all, crypto];
+const symbolKey = 'symbol|Commodity|XAUUSD';
+const marketKey = 'market|Commodity';
+const title = {};
+const image = {setAttribute(name, value) { this[name] = value; }};
+let scrolled, partlyVisible = true, reducedMotion = true;
+const focused = Object.assign(target({rrgFocusShell: symbolKey, rrgFocusAlias: marketKey}), {
+  querySelector(selector) { return selector === 'svg' ? image : title; },
+  getBoundingClientRect() { return partlyVisible ? {top: 550, bottom: 850, height: 300} : {top: 200, bottom: 500, height: 300}; },
+  scrollIntoView(options) { scrolled = options; }
+});
+function control(key, name, svg = false) {
+  return Object.assign(target({rrgFocus: key, rrgFocusName: name}), {
+    matches(selector) { return selector === 'g' && svg; },
+    closest(selector) { return selector === '[hidden]' && svg && all.hidden ? all : null; },
+    hasAttribute(name) { return name === 'aria-pressed' && !svg; },
+    setAttribute(name, value) { this[name] = value; }
+  });
+}
+const symbolButton = control(symbolKey, 'XAUUSD');
+const marketButton = control(marketKey, 'Commodity');
+const svgButton = control(symbolKey, 'XAUUSD', true);
+overview.querySelectorAll = (selector) => selector === '[data-rrg-focus-shell]'
+  ? [focused] : [symbolButton, marketButton, svgButton];
+const document = Object.assign(target(), {
+  querySelector: () => overview,
+  getElementById: (id) => id === 'rrgChartMode' ? mode : reset,
+  querySelectorAll: () => marketShells,
+  documentElement: {clientHeight: 600}
+});
+const window = {matchMedia: () => ({matches: reducedMotion})};
+const sectorStatusCard = null;
+marketFilter.value = 'all';
+function applyFilters() { updateRrgOverview(marketFilter.value); }
+"""
+    interactions = """
+applyFilters();
+assert.equal(focused.hidden, true);
+assert.equal(reset.hidden, true);
+svgButton.fire('keydown', {key: 'Enter', preventDefault() {}});
+assert.equal(all.hidden, true);
+assert.equal(focused.hidden, false);
+assert.equal(document.activeElement, reset);
+assert.equal(symbolButton['aria-pressed'], 'true');
+assert.equal(mode.textContent, 'XAUUSD only');
+assert.deepEqual(scrolled, {block: 'nearest', inline: 'nearest', behavior: 'instant'});
+applyFilters();
+assert.equal(focused.hidden, false);
+document.fire('keydown', {key: 'Escape'});
+assert.equal(focused.hidden, true);
+assert.equal(document.activeElement, svgButton);
+assert.equal(all.hidden, false);
+svgButton.fire('keydown', {key: ' ', preventDefault() {}});
+assert.equal(focused.hidden, false);
+reset.fire('click');
+assert.equal(document.activeElement, svgButton);
+
+partlyVisible = false;
+scrolled = null;
+marketButton.fire('click');
+assert.equal(scrolled, null);
+assert.equal(mode.textContent, 'Commodity only');
+assert.equal(title.textContent, 'Commodity RRG');
+assert.equal(image['aria-label'], 'Commodity RRG');
+assert.equal(marketButton['aria-pressed'], 'true');
+marketButton.fire('click');
+assert.equal(reset.hidden, true);
+assert.equal(document.activeElement, marketButton);
+
+partlyVisible = true;
+reducedMotion = false;
+symbolButton.fire('click');
+assert.equal(scrolled.behavior, 'smooth');
+marketFilter.value = 'Crypto';
+marketFilter.fire('change');
+assert.equal(crypto.hidden, false);
+assert.equal(all.hidden, true);
+assert.equal(focused.hidden, true);
+assert.equal(symbolButton['aria-pressed'], 'false');
+assert.equal(mode.textContent, 'Crypto: daily market RRG');
+symbolButton.fire('click');
+document.fire('click', {target: {closest: () => ({dataset: {sectorAction: 'sector|Crypto|Tech'}})},
+  preventDefault() {}});
+assert.equal(focused.hidden, false);
+document.fire('click', {target: {closest: () => ({dataset: {sectorAction: 'sector|Commodity|Tech'}})},
+  preventDefault() {}});
+assert.equal(focused.hidden, true);
+assert.equal(all.hidden, false);
+"""
+    result = subprocess.run(
+        [str(node)], input=harness + focus_script + market_events + interactions,
+        text=True, capture_output=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_paged_matching_matches_inline_for_every_filter_option(tmp_path):

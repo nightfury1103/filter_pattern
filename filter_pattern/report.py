@@ -1306,7 +1306,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     .market-status-card.status-unavailable {{ border-top-color: #94a3b8; }}
     .market-status-head,
     .market-status-symbol,
-    .market-status-symbol > div {{
+    .market-status-symbol-line {{
       display: flex;
       justify-content: space-between;
       gap: 8px;
@@ -1327,11 +1327,33 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       padding-top: 6px;
       font-size: 11px;
     }}
-    .market-status-symbol > div {{ flex-direction: column; }}
-    .market-status-symbol > div:last-child {{ text-align: right; }}
+    .market-status-symbol-line {{ flex-direction: column; min-width: 0; overflow-wrap: anywhere; }}
+    .market-status-symbol-line:last-child {{ text-align: right; }}
     .market-status-symbol b {{ color: var(--text); font-size: 14px; }}
     .market-status-symbol span {{ color: var(--muted); }}
     .market-status-symbol em {{ color: var(--text); font-style: normal; font-weight: 700; }}
+    .rrg-overview [data-rrg-focus], #rrgShowAll {{ cursor: pointer; border-radius: 4px; }}
+    .rrg-overview button[data-rrg-focus], #rrgShowAll {{
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      text-align: left;
+    }}
+    .market-status-head button[data-rrg-focus] {{ padding: 0; font-size: inherit; overflow-wrap: anywhere; }}
+    .rrg-overview button.market-status-symbol {{ border-top-color: var(--line); padding-inline: 0; }}
+    .rrg-overview button[data-rrg-focus]:hover, #rrgShowAll:hover {{ background: var(--panel); }}
+    .rrg-overview button[data-rrg-focus][aria-pressed="true"], #rrgShowAll {{ border-color: var(--accent); }}
+    .rrg-overview [data-rrg-focus]:focus-visible, #rrgShowAll:focus-visible {{
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }}
+    .rrg-overview g[data-rrg-focus]:is(:hover, :focus-visible) .rrg-focus-hit {{
+      stroke: var(--accent);
+      stroke-width: 2;
+    }}
+    .rrg-mode-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+    [data-rrg-focus-shell] .rrg-history-tail {{ opacity: .75; }}
     .rrg-chart-empty {{ padding: 36px 16px; text-align: center; color: var(--muted); }}
     .layout {{ display: block; }}
     .main-column {{ min-width: 0; }}
@@ -2073,6 +2095,12 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       }}
     }}, true);
 
+    const rrgOverview = document.querySelector('.rrg-overview');
+    const rrgFocusShells = Array.from(rrgOverview?.querySelectorAll('[data-rrg-focus-shell]') || []);
+    const rrgFocusControls = Array.from(rrgOverview?.querySelectorAll('[data-rrg-focus]') || []);
+    const rrgShowAll = document.getElementById('rrgShowAll');
+    let rrgFocus = null;
+
     function updateRrgOverview(market) {{
       const shells = Array.from(document.querySelectorAll('[data-rrg-market]'));
       if (!shells.length) {{
@@ -2090,15 +2118,88 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
         activeShell = shells.find((shell) => shell.dataset.rrgMarket === 'all') || shells[0];
       }}
       for (const shell of shells) {{
-        shell.hidden = shell !== activeShell;
+        shell.hidden = rrgFocus !== null || shell !== activeShell;
       }}
+      for (const shell of rrgFocusShells) {{
+        shell.hidden = shell !== rrgFocus?.shell;
+      }}
+      for (const control of rrgFocusControls) {{
+        if (control.hasAttribute('aria-pressed')) {{
+          control.setAttribute('aria-pressed', String(control.dataset.rrgFocus === rrgFocus?.key));
+        }}
+      }}
+      rrgShowAll.hidden = rrgFocus === null;
       const mode = document.getElementById('rrgChartMode');
-      if (mode) {{
+      if (rrgFocus) {{
+        const title = `${{rrgFocus.name}} RRG`;
+        rrgFocus.shell.querySelector('.rrg-chart-title strong').textContent = title;
+        rrgFocus.shell.querySelector('svg').setAttribute('aria-label', title);
+        mode.textContent = `${{rrgFocus.name}} only`;
+      }} else {{
         mode.textContent = activeShell.dataset.rrgMarket === 'all'
           ? 'All markets: representative RRG trails'
           : `${{activeShell.dataset.rrgMarket}}: daily market RRG`;
       }}
     }}
+
+    function clearRrgFocus(restoreFocus) {{
+      if (!rrgFocus) {{
+        return;
+      }}
+      const {{opener, key}} = rrgFocus;
+      const restore = restoreFocus || document.activeElement === rrgShowAll;
+      rrgFocus = null;
+      updateRrgOverview(marketFilter.value);
+      if (restore) {{
+        const visibleOpener = opener.closest('[hidden]')
+          ? rrgFocusControls.find((control) => control.dataset.rrgFocus === key && !control.closest('[hidden]'))
+          : opener;
+        (visibleOpener || marketFilter).focus({{preventScroll: true}});
+      }}
+    }}
+
+    function selectRrgFocus(opener) {{
+      const key = opener.dataset.rrgFocus;
+      if (rrgFocus?.key === key) {{
+        clearRrgFocus(true);
+        return;
+      }}
+      const shell = rrgFocusShells.find((candidate) =>
+        candidate.dataset.rrgFocusShell === key || candidate.dataset.rrgFocusAlias === key);
+      if (!shell) {{
+        return;
+      }}
+      rrgFocus = {{key, shell, opener, name: opener.dataset.rrgFocusName}};
+      updateRrgOverview(marketFilter.value);
+      if (opener.closest('[hidden]')) {{
+        rrgShowAll.focus({{preventScroll: true}});
+      }}
+      const {{top, bottom, height}} = shell.getBoundingClientRect();
+      const viewportHeight = document.documentElement.clientHeight;
+      const visibleHeight = Math.min(bottom, viewportHeight) - Math.max(top, 0);
+      if (visibleHeight < .75 * Math.min(height, viewportHeight)) {{
+        shell.scrollIntoView({{block: 'nearest', inline: 'nearest',
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'}});
+      }}
+    }}
+
+    for (const control of rrgFocusControls) {{
+      control.addEventListener('click', () => selectRrgFocus(control));
+      if (control.matches('g')) {{
+        control.addEventListener('keydown', (event) => {{
+          if (event.key === 'Enter' || event.key === ' ') {{
+            event.preventDefault();
+            if (!event.repeat) selectRrgFocus(control);
+          }}
+        }});
+      }}
+    }}
+    rrgShowAll?.addEventListener('click', () => clearRrgFocus(true));
+    document.addEventListener('keydown', (event) => {{
+      if (event.key === 'Escape' && !event.defaultPrevented && rrgFocus) {{
+        clearRrgFocus(true);
+      }}
+    }});
 
     function recordFromElement(element) {{
       const dataset = element.dataset;
@@ -2761,6 +2862,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     }});
     timeframeFilter.addEventListener('change', applyFilters);
     marketFilter.addEventListener('change', () => {{
+      clearRrgFocus(false);
       if (sectorFilter) {{
         sectorFilter.value = 'all';
       }}
@@ -2774,7 +2876,11 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       }}
       event.preventDefault();
       const action = badge.dataset.sectorAction;
+      const previousMarket = marketFilter.value;
       marketFilter.value = action.split('|')[1];
+      if (marketFilter.value !== previousMarket) {{
+        clearRrgFocus(false);
+      }}
       sectorFilter.value = action;
       applyFilters();
       sectorStatusCard?.scrollIntoView({{block: 'center', behavior: 'smooth'}});
@@ -4746,11 +4852,12 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict], *, separate_st
     )
 
     all_chart = _rrg_overview_chart_svg(
-        available,
+        [item for item in available if _rrg_focus_drawable(item)],
         "all",
         "Market Representative RRG",
         "Fixed D1 representative trails",
         note_html=stockcharts_notes,
+        interactive=True,
     )
     if not all_chart:
         all_chart = (
@@ -4775,6 +4882,33 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict], *, separate_st
         if market_chart:
             charts.append(market_chart)
 
+    marker_prefixes = {_rrg_marker_prefix("all")}
+    marker_prefixes.update(_rrg_marker_prefix(item["market"]) for item in detail_items)
+    marker_prefixes.update(_rrg_marker_prefix(f"sector-{market}") for market in BENCHMARKS)
+    focus_number = 0
+    for market, items in sorted(representative_by_market.items()):
+        by_symbol = defaultdict(list)
+        for item in items:
+            if _rrg_focus_drawable(item):
+                by_symbol[_rrg_symbol_focus_key(item)].append(item)
+        market_key = f"market|{market}"
+        focus_sets = [
+            (key, symbol_items[0]["symbol"], symbol_items, market_key if len(by_symbol) == 1 else "")
+            for key, symbol_items in by_symbol.items()
+        ]
+        if len(by_symbol) > 1:
+            focus_sets.append((market_key, market, [item for group in by_symbol.values() for item in group], ""))
+        for key, name, focus_items, alias in focus_sets:
+            marker_prefix = f"rrg-focus-{focus_number}"
+            while marker_prefix in marker_prefixes:
+                focus_number += 1
+                marker_prefix = f"rrg-focus-{focus_number}"
+            focus_number += 1
+            charts.append(_rrg_overview_chart_svg(
+                focus_items, market, f"{name} RRG", "Fixed D1 representative trails", hidden=True,
+                note_html=stockcharts_notes, focus_key=key, focus_alias=alias, marker_prefix=marker_prefix,
+            ))
+
     return f"""
       <section class="rrg-overview">
         <div class="overview-head">
@@ -4789,7 +4923,10 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict], *, separate_st
           </div>
         </div>
         <div class="market-status-grid">{status_cards}</div>
-        <div id="rrgChartMode" class="filter-count">All markets: representative RRG trails</div>
+        <div class="rrg-mode-row">
+          <div id="rrgChartMode" class="filter-count" aria-live="polite">All markets: representative RRG trails</div>
+          <button id="rrgShowAll" type="button" hidden>Show all markets</button>
+        </div>
         {"".join(charts)}
       </section>
 """
@@ -4892,6 +5029,7 @@ def _rrg_overview_chart_svg(
     items: list[dict], market: str = "all", title: str = "Daily RRG Chart",
     subtitle: str = "Tail: older -> current", hidden: bool = False, *,
     sector_chart: bool = False, note_html: str = "", stock_chart: bool = False,
+    interactive: bool = False, focus_key: str = "", focus_alias: str = "", marker_prefix: str = "",
 ) -> str:
     points = [point for item in items for point in item.get("series", [])]
     if not points:
@@ -4899,8 +5037,9 @@ def _rrg_overview_chart_svg(
 
     xs = [float(point[0]) for point in points] + [100.0]
     ys = [float(point[1]) for point in points] + [100.0]
-    x_min, x_max = _rrg_axis_bounds(xs)
-    y_min, y_max = _rrg_axis_bounds(ys)
+    axis_bounds = _rrg_focus_axis_bounds if focus_key else _rrg_axis_bounds
+    x_min, x_max = axis_bounds(xs)
+    y_min, y_max = axis_bounds(ys)
     width, height, left = (480, 320, 46) if sector_chart else (1000, 560, 72)
     right = 38
     top = 44
@@ -4917,22 +5056,30 @@ def _rrg_overview_chart_svg(
     x100 = sx(100.0)
     y100 = sy(100.0)
     grid_lines = []
-    for value in _rrg_tick_values(x_min, x_max) if not sector_chart else (x_min, 100, x_max):
+    x_ticks = _rrg_focus_ticks(x_min, x_max) if focus_key else [
+        (value, _fmt(value)) for value in
+        ((x_min, 100, x_max) if sector_chart else _rrg_tick_values(x_min, x_max))
+    ]
+    y_ticks = _rrg_focus_ticks(y_min, y_max) if focus_key else [
+        (value, _fmt(value)) for value in
+        ((y_min, 100, y_max) if sector_chart else _rrg_tick_values(y_min, y_max))
+    ]
+    for value, label in x_ticks:
         x = sx(value)
         grid_lines.append(f'<line class="rrg-gridline" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{height - bottom}"/>')
-        grid_lines.append(f'<text class="rrg-small-label" x="{x:.1f}" y="{height - 24}" text-anchor="middle">{_fmt(value)}</text>')
-    for value in _rrg_tick_values(y_min, y_max) if not sector_chart else (y_min, 100, y_max):
+        grid_lines.append(f'<text class="rrg-small-label" x="{x:.1f}" y="{height - 24}" text-anchor="middle">{label}</text>')
+    for value, label in y_ticks:
         y = sy(value)
         grid_lines.append(f'<line class="rrg-gridline" x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}"/>')
         grid_lines.append(
-            f'<text class="rrg-small-label" x="{left - 6}" y="{y + 4:.1f}" text-anchor="end">{_fmt(value)}</text>'
+            f'<text class="rrg-small-label" x="{left - 6}" y="{y + 4:.1f}" text-anchor="end">{label}</text>'
         )
 
     latest_dates = sorted({str(item.get("latest_date")) for item in items if item.get("latest_date")})
     latest_text = f" · Latest RRG row: {latest_dates[-1]}" if latest_dates else ""
     sorted_items = sorted(items, key=_rrg_overview_rank, reverse=True)
     label_symbols = {str(item.get("symbol")) for item in sorted_items[:24]}
-    marker_prefix = _rrg_marker_prefix(f"sector-{market}" if sector_chart else market)
+    marker_prefix = marker_prefix or _rrg_marker_prefix(f"sector-{market}" if sector_chart else market)
     marker_defs = []
     paths = []
     for index, item in enumerate(sorted_items):
@@ -4941,6 +5088,15 @@ def _rrg_overview_chart_svg(
             continue
         color = _rrg_quadrant_color(str(item.get("quadrant")))
         coords = [(sx(float(x)), sy(float(y))) for x, y in series]
+        x, y = coords[-1]
+        symbol = str(item.get("symbol"))
+        clickable = interactive and _rrg_focus_drawable(item)
+        if clickable:
+            paths.append(
+                f'<g role="button" tabindex="0" aria-label="Show only {escape(symbol)}" '
+                f'{_rrg_focus_control_attrs(_rrg_symbol_focus_key(item), symbol)}>'
+                f'<circle class="rrg-focus-hit" cx="{x:.1f}" cy="{y:.1f}" r="14" fill="transparent"/>'
+            )
         marker_id = f"{marker_prefix}-arrow-{index}"
         marker_defs.append(
             f'<marker id="{escape(marker_id)}" viewBox="0 0 10 10" refX="8.5" refY="5" '
@@ -4958,8 +5114,11 @@ def _rrg_overview_chart_svg(
                 f'<path class="rrg-tail rrg-history-tail" d="{history_path}" stroke="{color}">'
                 f'<title>{escape(str(item.get("symbol")))} historical RRG tail</title></path>'
             )
-        x, y = coords[-1]
-        symbol = str(item.get("symbol"))
+        if focus_key:
+            paths.extend(
+                f'<circle class="rrg-history-dot" cx="{past_x:.1f}" cy="{past_y:.1f}" r="3" fill="{color}"/>'
+                for past_x, past_y in history_coords
+            )
         if not sector_chart:
             paths.append(
                 f'<circle class="rrg-dot" cx="{x:.1f}" cy="{y:.1f}" r="5.6" fill="{color}">'
@@ -4990,6 +5149,8 @@ def _rrg_overview_chart_svg(
             label_x = min(width - right - 4, x + 8)
             label_y = max(top + 12, y - 8)
             paths.append(f'<text class="rrg-label" x="{label_x:.1f}" y="{label_y:.1f}">{escape(symbol)}</text>')
+        if clickable:
+            paths.append('</g>')
 
     hidden_attr = " hidden" if hidden else ""
     shell = f'data-rrg-market="{escape(market)}"'
@@ -4997,6 +5158,13 @@ def _rrg_overview_chart_svg(
     legend = ""
     svg_role = 'role="img" aria-label="Daily RRG overview chart"'
     axis_prefix = "JdK "
+    if interactive:
+        svg_role = 'role="group" aria-label="Daily RRG overview chart"'
+    if focus_key:
+        shell = f'data-rrg-focus-shell="{escape(focus_key)}"'
+        if focus_alias:
+            shell += f' data-rrg-focus-alias="{escape(focus_alias)}"'
+        svg_role = f'role="img" aria-label="{escape(title)}"'
     if stock_chart:
         shell = f'data-stock-rrg-market="{escape(market)}"'
         svg_role = f'role="img" aria-label="{escape(title)}"'
@@ -5050,6 +5218,22 @@ def _rrg_overview_chart_svg(
 def _rrg_marker_prefix(market: str) -> str:
     safe = "".join(ch.lower() if ch.isalnum() else "-" for ch in str(market))
     return f"rrg-{safe.strip('-') or 'all'}"
+
+
+def _rrg_focus_axis_bounds(values: list[float]) -> tuple[float, float]:
+    low, high = min(values), max(values)
+    span = high - low
+    padding = max(span * 0.05, (0.2 - span) / 2)
+    return low - padding, high + padding
+
+
+def _rrg_focus_ticks(low: float, high: float) -> list[tuple[float, str]]:
+    ticks = [low + index * (high - low) / 4 for index in range(5)]
+    center_tick = min(range(len(ticks)), key=lambda index: abs(ticks[index] - 100.0))
+    ticks[center_tick] = 100.0
+    gap = min(right - left for left, right in zip(ticks, ticks[1:]))
+    decimals = max(1, math.ceil(-math.log10(gap)))
+    return [(value, f"{value:.{decimals}f}".rstrip("0").rstrip(".")) for value in ticks]
 
 
 def _rrg_axis_bounds(values: list[float]) -> tuple[float, float]:
@@ -5120,6 +5304,21 @@ def _rrg_direction_arrow(item: dict) -> str:
     return "→"
 
 
+def _rrg_focus_drawable(item: dict) -> bool:
+    series = item.get("series")
+    return bool(item.get("available", True) and series and all(
+        math.isfinite(x) and math.isfinite(y) for x, y in series
+    ))
+
+
+def _rrg_symbol_focus_key(item: dict) -> str:
+    return f'symbol|{item["market"]}|{item["source_symbol"]}'
+
+
+def _rrg_focus_control_attrs(key: str, name: str) -> str:
+    return f'data-rrg-focus="{escape(key)}" data-rrg-focus-name="{escape(name)}"'
+
+
 def _rrg_market_status_card(market: str, items: list[dict]) -> str:
     status = _rrg_market_status(items)
     symbol_rows = []
@@ -5131,15 +5330,25 @@ def _rrg_market_status_card(market: str, items: list[dict]) -> str:
         else:
             coordinates = "RRG data unavailable"
             movement = "—"
-        symbol_rows.append(
-            '<div class="market-status-symbol">'
-            f'<div><b>{escape(str(item.get("symbol") or ""))}</b><span>{escape(quadrant.title())}</span></div>'
-            f'<div><span>{escape(coordinates)}</span><em>{escape(movement)}</em></div>'
-            '</div>'
+        name = str(item.get("symbol") or "")
+        content = (
+            f'<span class="market-status-symbol-line"><b>{escape(name)}</b><span>{escape(quadrant.title())}</span></span>'
+            f'<span class="market-status-symbol-line"><span>{escape(coordinates)}</span><em>{escape(movement)}</em></span>'
         )
+        if _rrg_focus_drawable(item):
+            attrs = _rrg_focus_control_attrs(_rrg_symbol_focus_key(item), name)
+            symbol_rows.append(
+                f'<button type="button" class="market-status-symbol" {attrs} aria-pressed="false">{content}</button>'
+            )
+        else:
+            symbol_rows.append(f'<div class="market-status-symbol">{content}</div>')
+    market_name = f'<strong>{escape(market)}</strong>'
+    if any(_rrg_focus_drawable(item) for item in items):
+        attrs = _rrg_focus_control_attrs(f"market|{market}", market)
+        market_name = f'<button type="button" {attrs} aria-pressed="false">{market_name}</button>'
     return (
         f'<article class="market-status-card status-{escape(status.lower())}" data-market-status="{escape(status)}">'
-        f'<div class="market-status-head"><strong>{escape(market)}</strong><span>{escape(status.title())}</span></div>'
+        f'<div class="market-status-head">{market_name}<span>{escape(status.title())}</span></div>'
         f'<div class="market-status-symbols">{"".join(symbol_rows)}</div>'
         '</article>'
     )

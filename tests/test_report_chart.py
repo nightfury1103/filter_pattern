@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
+from xml.etree import ElementTree
 
 import pytest
 from requests import Response
@@ -210,6 +211,85 @@ def test_rrg_overview_renders_representative_status_cards_without_long_lists() -
     assert "3</strong><span>Representative trails" in html
     assert 'class="quadrant-grid"' not in html
     assert 'class="market-rrg-grid"' not in html
+
+
+def test_rrg_focus_shells_share_representatives_and_fit_their_own_axis() -> None:
+    metal = _overview_representative('XAU"<&', "Commodity", "IMPROVING", display_symbol="XAUUSD")
+    metal["rrg"]["rrg_series"] = [
+        {"x": 99.02, "y": 99.83, "end": "2026-08-15"},
+        {"x": 99.46, "y": 99.94, "end": "2026-08-16"},
+        {"x": 100.09, "y": 100.12, "end": "2026-08-17"},
+    ]
+    btc = _overview_representative("BTCUSDT", "Crypto", "LEADING", display_symbol="BTCUSD")
+    btc["rrg"]["rrg_series"] = [{"x": 123.5, "y": 112}, {"x": 124, "y": 112.5}]
+    eth = _overview_representative("ETHUSDT", "Crypto", "WEAKENING")
+    missing = _overview_representative("DXY", "Forex", None)
+    no_trail = _overview_representative("DBC", "Commodity", "LEADING")
+    no_trail["rrg"] = {"stock_intent": {"quadrant": "LEADING"}}
+    payload = {
+        "rrg_reference": {"market_representatives": [btc]},
+        "d1_market_overview": {
+            "representatives": [btc, eth, metal, missing, no_trail],
+            "unavailable": ["DXY"],
+            "stockcharts_as_of": "2026-08-17T18:30:00+00:00",
+        },
+    }
+    html = report._rrg_market_overview_section(payload, [btc])
+    metal_key = 'symbol|Commodity|XAU&quot;&lt;&amp;'
+    assert f'<button type="button" class="market-status-symbol" data-rrg-focus="{metal_key}"' in html
+    assert 'data-rrg-focus="market|Commodity"' in html
+    assert 'data-rrg-focus="market|Crypto"' in html
+    assert 'data-rrg-focus="market|Forex"' not in html
+    assert 'data-rrg-focus="symbol|Forex|DXY"' not in html
+    assert 'data-rrg-focus="symbol|Commodity|DBC"' not in html
+    assert 'id="rrgChartMode" class="filter-count" aria-live="polite"' in html
+    assert '<button id="rrgShowAll" type="button" hidden>' in html
+
+    all_svg = ElementTree.fromstring(re.search(r'data-rrg-market="all".*?(<svg.*?</svg>)', html, re.S)[1])
+    assert all_svg.attrib["role"] == "group"
+    group = all_svg.find('./g[@aria-label="Show only XAUUSD"]')
+    assert group.attrib == {
+        "role": "button", "tabindex": "0", "aria-label": "Show only XAUUSD",
+        "data-rrg-focus": 'symbol|Commodity|XAU"<&', "data-rrg-focus-name": "XAUUSD",
+    }
+    assert int(group.find('./circle[@class="rrg-focus-hit"]').attrib["r"]) > 6
+    for child in ('path[@class="rrg-tail rrg-history-tail"]', 'path[@class="rrg-tail rrg-direction-head"]',
+                  'circle[@class="rrg-dot"]', 'text[@class="rrg-label"]'):
+        assert group.find(f"./{child}") is not None
+
+    shells = dict(re.findall(r'data-rrg-focus-shell="([^"]+)"(.*?)</svg>', html, re.S))
+    assert set(shells) == {metal_key, "symbol|Crypto|BTCUSDT", "symbol|Crypto|ETHUSDT", "market|Crypto"}
+    assert shells[metal_key].startswith(' data-rrg-focus-alias="market|Commodity" hidden>')
+    assert '<strong>XAUUSD RRG</strong>' in shells[metal_key]
+    assert '<strong>Crypto RRG</strong>' in shells["market|Crypto"]
+    for shell in shells.values():
+        header = shell.split(">", 1)[0]
+        assert header.endswith(" hidden")
+        assert "data-rrg-market" not in header
+    assert html.count("StockCharts data as of 2026-08-17 18:30 UTC") == 5
+    assert "Latest RRG row: 2026-08-17" in shells[metal_key]
+
+    svg = ElementTree.fromstring("<svg" + shells[metal_key].split("<svg", 1)[1] + "</svg>")
+    assert len(svg.findall('./circle[@class="rrg-history-dot"]')) == 2
+    tip = svg.find('./circle[@class="rrg-dot"]')
+    first = svg.find('./circle[@class="rrg-history-dot"]')
+    assert abs(float(tip.attrib["cx"]) - float(first.attrib["cx"])) > 0.8 * 890
+    assert abs(float(tip.attrib["cy"]) - float(first.attrib["cy"])) > 0.8 * 458
+    for anchor in ("middle", "end"):
+        labels = [text.text for text in svg.findall(f'./text[@text-anchor="{anchor}"]')
+                  if text.attrib["class"] == "rrg-small-label"]
+        assert 4 <= len(labels) == len(set(labels)) <= 8
+        assert "100" in labels
+    assert report._rrg_focus_axis_bounds([100.0, 100.0]) == (99.9, 100.1)
+    assert report._rrg_focus_axis_bounds([100.0, 123.5, 124.0]) == (98.8, 125.2)
+    markers = re.findall(r'<marker id="([^"]+)"', html)
+    assert len(markers) == len(set(markers))
+    assert set(re.findall(r'marker-end="url\(#([^"]+)\)"', html)) <= set(markers)
+    legacy_crypto = report._rrg_overview_chart_svg(
+        report._rrg_market_representative_items(payload, []), "Crypto", "Daily RRG Chart - Crypto",
+        "Detailed daily RRG for the selected market", hidden=True,
+    )
+    assert legacy_crypto in html
 
 
 def test_rrg_chart_fades_history_and_emphasizes_only_the_final_arrow() -> None:
