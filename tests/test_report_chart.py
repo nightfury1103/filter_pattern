@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
@@ -236,6 +237,13 @@ def test_rrg_focus_shells_share_representatives_and_fit_their_own_axis() -> None
     }
     html = report._rrg_market_overview_section(payload, [btc])
     metal_key = 'symbol|Commodity|XAU&quot;&lt;&amp;'
+    hint = "Click a market or symbol to see only its trail."
+    assert f"observed movement. {hint}</p>" in html
+    unavailable_html = report._rrg_market_overview_section(
+        {"rrg_reference": {"market_representatives": [missing, no_trail]}}, []
+    )
+    assert "Market RRG Overview" in unavailable_html
+    assert hint not in unavailable_html
     assert f'<button type="button" class="market-status-symbol" data-rrg-focus="{metal_key}"' in html
     assert 'data-rrg-focus="market|Commodity"' in html
     assert 'data-rrg-focus="market|Crypto"' in html
@@ -275,11 +283,29 @@ def test_rrg_focus_shells_share_representatives_and_fit_their_own_axis() -> None
     first = svg.find('./circle[@class="rrg-history-dot"]')
     assert abs(float(tip.attrib["cx"]) - float(first.attrib["cx"])) > 0.8 * 890
     assert abs(float(tip.attrib["cy"]) - float(first.attrib["cy"])) > 0.8 * 458
-    for anchor in ("middle", "end"):
-        labels = [text.text for text in svg.findall(f'./text[@text-anchor="{anchor}"]')
-                  if text.attrib["class"] == "rrg-small-label"]
-        assert 4 <= len(labels) == len(set(labels)) <= 8
-        assert "100" in labels
+    for shell, representatives in ((shells[metal_key], [metal]), (shells["market|Crypto"], [btc, eth])):
+        chart = ElementTree.fromstring("<svg" + shell.split("<svg", 1)[1] + "</svg>")
+        grid = chart.findall('./line[@class="rrg-gridline"]')
+        ticks = chart.findall('./text[@class="rrg-small-label"]')
+        for coord, anchor, start, extent in (("x", "middle", 72, 890), ("y", "end", 502, -458)):
+            axis_ticks = [tick for tick in ticks if tick.attrib["text-anchor"] == anchor]
+            lines = [line for line in grid if line.attrib[f"{coord}1"] == line.attrib[f"{coord}2"]]
+            labels = [tick.text for tick in axis_ticks]
+            values = [Decimal(label) for label in labels]
+            assert 4 <= len(labels) == len(set(labels)) <= 8
+            assert Decimal("100") in values
+            assert len({value.as_tuple().exponent for value in values}) == 1
+            step = values[1] - values[0]
+            assert step.scaleb(-step.adjusted()) in {Decimal("1"), Decimal("2"), Decimal("2.5"), Decimal("5")}
+            assert all(right - left == step for left, right in zip(values, values[1:]))
+            assert all(value % step == 0 for value in values)
+            points = [point[coord] for row in representatives for point in row["rrg"]["rrg_series"]]
+            low, high = report._rrg_focus_axis_bounds([100, *points])
+            assert len(axis_ticks) == len(lines)
+            for tick, line, value in zip(axis_ticks, lines, values):
+                position = start + (float(value) - low) / (high - low) * extent
+                assert float(line.attrib[f"{coord}1"]) == pytest.approx(position, abs=0.051)
+                assert float(tick.attrib[coord]) == pytest.approx(position + (4 if coord == "y" else 0), abs=0.051)
     assert report._rrg_focus_axis_bounds([100.0, 100.0]) == (99.9, 100.1)
     assert report._rrg_focus_axis_bounds([100.0, 123.5, 124.0]) == (98.8, 125.2)
     markers = re.findall(r'<marker id="([^"]+)"', html)
@@ -290,6 +316,15 @@ def test_rrg_focus_shells_share_representatives_and_fit_their_own_axis() -> None
         "Detailed daily RRG for the selected market", hidden=True,
     )
     assert legacy_crypto in html
+
+
+def test_rrg_focus_ticks_keep_trailing_decimals_and_cover_a_flat_trail() -> None:
+    assert report._rrg_focus_ticks(99.9, 100.1) == [
+        (99.9, "99.90"), (99.95, "99.95"), (100.0, "100.00"), (100.05, "100.05"), (100.1, "100.10"),
+    ]
+    assert report._rrg_focus_ticks(99.95, 102.45) == [
+        (100.0, "100.0"), (100.5, "100.5"), (101.0, "101.0"), (101.5, "101.5"), (102.0, "102.0"),
+    ]
 
 
 def test_rrg_chart_fades_history_and_emphasizes_only_the_final_arrow() -> None:

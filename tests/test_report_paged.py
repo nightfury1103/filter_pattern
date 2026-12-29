@@ -115,6 +115,17 @@ def test_rrg_focus_in_inline_and_paged_reports(tmp_path):
             assert 'data-rrg-focus-shell="market|Crypto" hidden' in overviews[-1]
             assert 'data-rrg-focus-shell="symbol|Commodity|XAUUSD" data-rrg-focus-alias="market|Commodity" hidden' in overviews[-1]
             assert 'data-sector-market="US stock"' in html
+            selected_style = re.search(
+                r'\.market-status-card:has\(\.market-status-head > button\[aria-pressed="true"\]\),\s*'
+                r'\.rrg-overview button\.market-status-symbol\[aria-pressed="true"\] \{([^}]+)\}', html,
+            )[1]
+            assert "border-color: var(--accent)" in selected_style
+            assert "background: color-mix(in srgb, var(--accent) 14%, var(--soft))" in selected_style
+            assert re.search(
+                r'<article class="market-status-card [^"]+" [^>]*>'
+                r'<div class="market-status-head"><button [^>]*data-rrg-focus="market\|Commodity"[^>]*'
+                r'aria-pressed="false"', overviews[-1],
+            )
             markers = re.findall(r'<marker id="([^"]+)"', html)
             assert len(markers) == len(set(markers))
         assert overviews[0] == overviews[1]
@@ -188,6 +199,7 @@ assert.equal(all.hidden, true);
 assert.equal(focused.hidden, false);
 assert.equal(document.activeElement, reset);
 assert.equal(symbolButton['aria-pressed'], 'true');
+assert.equal(marketButton['aria-pressed'], 'false');
 assert.equal(mode.textContent, 'XAUUSD only');
 assert.deepEqual(scrolled, {block: 'nearest', inline: 'nearest', behavior: 'instant'});
 applyFilters();
@@ -209,8 +221,10 @@ assert.equal(mode.textContent, 'Commodity only');
 assert.equal(title.textContent, 'Commodity RRG');
 assert.equal(image['aria-label'], 'Commodity RRG');
 assert.equal(marketButton['aria-pressed'], 'true');
+assert.equal(symbolButton['aria-pressed'], 'false');
 marketButton.fire('click');
 assert.equal(reset.hidden, true);
+assert.equal(marketButton['aria-pressed'], 'false');
 assert.equal(document.activeElement, marketButton);
 
 partlyVisible = true;

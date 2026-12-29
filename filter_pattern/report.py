@@ -1272,7 +1272,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     .sector-status-move,
     .sector-status-counts {{ font-size: 12.5px; color: var(--muted); font-weight: 600; }}
     .sector-status-move {{ color: var(--text); }}
-    .sector-status-clear {{
+    .sector-status-clear, #rrgShowAll {{
       border: 1px solid var(--line-strong);
       background: var(--soft);
       color: var(--text);
@@ -1283,7 +1283,7 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       font-weight: 700;
       cursor: pointer;
     }}
-    .sector-status-clear:hover {{ border-color: var(--accent); color: var(--accent); }}
+    .sector-status-clear:hover, #rrgShowAll:hover {{ border-color: var(--accent); color: var(--accent); }}
     .market-status-grid {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
@@ -1332,8 +1332,8 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     .market-status-symbol b {{ color: var(--text); font-size: 14px; }}
     .market-status-symbol span {{ color: var(--muted); }}
     .market-status-symbol em {{ color: var(--text); font-style: normal; font-weight: 700; }}
-    .rrg-overview [data-rrg-focus], #rrgShowAll {{ cursor: pointer; border-radius: 4px; }}
-    .rrg-overview button[data-rrg-focus], #rrgShowAll {{
+    .rrg-overview [data-rrg-focus] {{ cursor: pointer; border-radius: 4px; }}
+    .rrg-overview button[data-rrg-focus] {{
       border: 1px solid transparent;
       background: transparent;
       color: var(--text);
@@ -1342,8 +1342,12 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
     }}
     .market-status-head button[data-rrg-focus] {{ padding: 0; font-size: inherit; overflow-wrap: anywhere; }}
     .rrg-overview button.market-status-symbol {{ border-top-color: var(--line); padding-inline: 0; }}
-    .rrg-overview button[data-rrg-focus]:hover, #rrgShowAll:hover {{ background: var(--panel); }}
-    .rrg-overview button[data-rrg-focus][aria-pressed="true"], #rrgShowAll {{ border-color: var(--accent); }}
+    .rrg-overview button[data-rrg-focus]:hover {{ background: var(--panel); }}
+    .market-status-card:has(.market-status-head > button[aria-pressed="true"]),
+    .rrg-overview button.market-status-symbol[aria-pressed="true"] {{
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, var(--soft));
+    }}
     .rrg-overview [data-rrg-focus]:focus-visible, #rrgShowAll:focus-visible {{
       outline: 2px solid var(--accent);
       outline-offset: 2px;
@@ -1352,7 +1356,10 @@ def write_html_payload(payload: dict, output_path: str | Path, *, paged: bool = 
       stroke: var(--accent);
       stroke-width: 2;
     }}
-    .rrg-mode-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+    .rrg-mode-row {{ display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }}
+    #rrgChartMode {{ margin: 0; min-width: 0; line-height: 16px; overflow-wrap: anywhere; }}
+    #rrgShowAll {{ flex: none; border-radius: 8px; padding: 6px 12px; line-height: 18px; }}
+    #rrgShowAll[hidden] {{ display: inline-block; visibility: hidden; }}
     [data-rrg-focus-shell] .rrg-history-tail {{ opacity: .75; }}
     .rrg-chart-empty {{ padding: 36px 16px; text-align: center; color: var(--muted); }}
     .layout {{ display: block; }}
@@ -4851,8 +4858,10 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict], *, separate_st
         for market, market_items in sorted(representative_by_market.items())
     )
 
+    drawable_items = [item for item in available if _rrg_focus_drawable(item)]
+    focus_hint = " Click a market or symbol to see only its trail." if drawable_items else ""
     all_chart = _rrg_overview_chart_svg(
-        [item for item in available if _rrg_focus_drawable(item)],
+        drawable_items,
         "all",
         "Market Representative RRG",
         "Fixed D1 representative trails",
@@ -4914,7 +4923,7 @@ def _rrg_market_overview_section(payload: dict, rows: list[dict], *, separate_st
         <div class="overview-head">
           <div>
             <h2>Market RRG Overview</h2>
-            <p>Fixed D1 representatives show each market's current quadrant and observed movement.</p>
+            <p>Fixed D1 representatives show each market's current quadrant and observed movement.{focus_hint}</p>
           </div>
           <div class="overview-score">
             <div><strong>{len(representative_by_market)}</strong><span>Markets</span></div>
@@ -5228,12 +5237,23 @@ def _rrg_focus_axis_bounds(values: list[float]) -> tuple[float, float]:
 
 
 def _rrg_focus_ticks(low: float, high: float) -> list[tuple[float, str]]:
-    ticks = [low + index * (high - low) / 4 for index in range(5)]
-    center_tick = min(range(len(ticks)), key=lambda index: abs(ticks[index] - 100.0))
-    ticks[center_tick] = 100.0
-    gap = min(right - left for left, right in zip(ticks, ticks[1:]))
-    decimals = max(1, math.ceil(-math.log10(gap)))
-    return [(value, f"{value:.{decimals}f}".rstrip("0").rstrip(".")) for value in ticks]
+    exponent = min(2, math.floor(math.log10((high - low) / 3)))
+    scale = 10.0 ** exponent
+    for multiplier in (5, 2.5, 2, 1, 0.5):
+        step = multiplier * scale
+        if step > 100:
+            continue
+        first = math.ceil((low - 100) / step - 1e-9)
+        last = math.floor((high - 100) / step + 1e-9)
+        if last - first >= 3:
+            break
+
+    # Keep 100 on the grid even when a very wide axis needs more than eight ticks at step 100.
+    first = max(first, min(-3, last - 7))
+    last = min(last, first + 7)
+    decimals = max(0, -exponent + (multiplier in (2.5, 0.5)))
+    labels = [f"{100 + index * step:.{decimals}f}" for index in range(first, last + 1)]
+    return [(float(label), label) for label in labels]
 
 
 def _rrg_axis_bounds(values: list[float]) -> tuple[float, float]:
